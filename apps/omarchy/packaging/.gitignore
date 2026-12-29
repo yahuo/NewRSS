@@ -1,0 +1,6 @@
+# makepkg downloads the sources and builds beside the PKGBUILD.
+*
+!.gitignore
+!PKGBUILD
+!build.sh
+!publish.sh
