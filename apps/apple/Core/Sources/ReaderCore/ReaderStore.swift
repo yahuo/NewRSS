@@ -12,17 +12,21 @@ public final class ReaderStore {
   public private(set) var scope: Scope = .all
   public private(set) var unreadOnly = true
   public private(set) var isRefreshing = false
+  /// Feed logos as PNG data, by feed id. Feeds without one are absent.
+  public private(set) var icons: [Int64: Data] = [:]
   /// Set when an action fails; the UI shows and clears it.
   public var errorMessage: String?
 
   private let database: Database
   private let fetcher: FeedFetcher
+  private var isLoadingIcons = false
 
   public init(databasePath: String, fetcher: FeedFetcher = FeedFetcher()) throws {
     database = try Database(path: databasePath)
     self.fetcher = fetcher
     feeds = try database.feeds()
     entries = try database.entries(scope: scope, unreadOnly: unreadOnly)
+    icons = try database.icons()
   }
 
   public static func defaultDatabasePath() throws -> String {
@@ -107,6 +111,7 @@ public final class ReaderStore {
       feeds = try database.feeds()
       scope = .feed(id)
       reloadEntries()
+      Task { await loadMissingIcons() }
     case .list(let list):
       guard try add(list, defaultFolder: folder) > 0 else { throw ReaderError.alreadySubscribed }
       scope = .all
@@ -145,6 +150,7 @@ public final class ReaderStore {
   public func delete(_ feed: Feed) {
     attempt {
       try database.deleteFeed(id: feed.id)
+      icons[feed.id] = nil
       feeds = try database.feeds()
       if scope == .feed(feed.id) || (scope == .folder(feed.folder) && !folders.contains(feed.folder)) {
         scope = .all
@@ -192,28 +198,60 @@ public final class ReaderStore {
     defer { isRefreshing = false }
 
     let fetcher = fetcher
-    await withTaskGroup(of: (Int64, Result<FetchedFeed?, any Error>).self) { group in
-      var waiting = states.makeIterator()
-      func start(_ state: FeedFetchState) {
-        group.addTask {
-          do {
-            return (state.id, .success(try await fetcher.refresh(url: state.url, etag: state.etag, lastModified: state.lastModified)))
-          } catch {
-            return (state.id, .failure(error))
-          }
-        }
+    await forEach(states) { state -> Result<FetchedFeed?, any Error> in
+      do {
+        return .success(try await fetcher.refresh(url: state.url, etag: state.etag, lastModified: state.lastModified))
+      } catch {
+        return .failure(error)
       }
-      for _ in 0..<6 {
-        if let state = waiting.next() { start(state) }
-      }
-      for await (id, result) in group {
-        apply(result, feedID: id)
-        if let state = waiting.next() { start(state) }
-      }
+    } finish: { state, result in
+      apply(result, feedID: state.id)
     }
     attempt {
       feeds = try database.feeds()
       reloadEntries(keepingRead: true)
+    }
+    Task { await loadMissingIcons() }
+  }
+
+  /// Looks up logos for feeds that have none yet. A feed whose site cannot be
+  /// reached stays without one and is tried again after the next refresh.
+  private func loadMissingIcons() async {
+    guard !isLoadingIcons, let missing = try? database.feedsWithoutIcon(), !missing.isEmpty else { return }
+    isLoadingIcons = true
+    defer { isLoadingIcons = false }
+
+    let fetcher = fetcher
+    await forEach(missing) { feed -> Result<Data?, any Error> in
+      do {
+        return .success(try await fetcher.icon(feedURL: feed.url, siteURL: feed.siteURL))
+      } catch {
+        return .failure(error)
+      }
+    } finish: { feed, result in
+      guard case .success(let icon) = result else { return }
+      try? database.setIcon(feedID: feed.id, icon ?? Data())
+      icons[feed.id] = icon
+    }
+  }
+
+  /// Runs `work` for every input, six at a time, and hands each result to
+  /// `finish` on the main actor.
+  private func forEach<Input: Sendable, Output: Sendable>(
+    _ inputs: [Input], _ work: @escaping @Sendable (Input) async -> Output, finish: (Input, Output) -> Void
+  ) async {
+    await withTaskGroup(of: (Input, Output).self) { group in
+      var waiting = inputs.makeIterator()
+      func start(_ input: Input) {
+        group.addTask { (input, await work(input)) }
+      }
+      for _ in 0..<6 {
+        if let input = waiting.next() { start(input) }
+      }
+      for await (input, output) in group {
+        finish(input, output)
+        if let input = waiting.next() { start(input) }
+      }
     }
   }
 

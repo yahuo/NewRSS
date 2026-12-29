@@ -6,7 +6,8 @@ import Foundation
 public enum ArticleHTML {
   static let policy =
     "default-src 'none'; img-src * data: blob:; media-src *; style-src 'unsafe-inline'; "
-    + "frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com"
+    + "frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com; "
+    + "form-action 'none'; base-uri 'none'"
 
   public static func page(entry: Entry, contentHTML: String, dateText: String) -> String {
     let title = HTMLText.escape(entry.title)

@@ -117,8 +117,14 @@ struct SidebarView: View {
         }
       }
     } icon: {
-      Image(systemName: feed.isYouTube ? "play.rectangle.fill" : "dot.radiowaves.up.forward")
-        .foregroundStyle(feed.isYouTube ? Color.red : Color.accentColor)
+      if let logo = store.icons[feed.id].flatMap(Image.init(data:)) {
+        logo.resizable().scaledToFit()
+          .frame(width: Self.logoSize, height: Self.logoSize)
+          .clipShape(RoundedRectangle(cornerRadius: 4))
+      } else {
+        Image(systemName: feed.isYouTube ? "play.rectangle.fill" : "dot.radiowaves.up.forward")
+          .foregroundStyle(feed.isYouTube ? Color.red : Color.accentColor)
+      }
     }
     .badge(feed.unreadCount)
     .tag(Scope.feed(feed.id))
@@ -152,6 +158,12 @@ struct SidebarView: View {
     }
   }
 
+  #if os(macOS)
+    private static let logoSize: CGFloat = 16
+  #else
+    private static let logoSize: CGFloat = 22
+  #endif
+
   private func commitEdit() {
     switch editing {
     case .feedTitle(let feed): store.rename(feed, to: text)
@@ -160,5 +172,17 @@ struct SidebarView: View {
     case nil: break
     }
     editing = nil
+  }
+}
+
+extension Image {
+  fileprivate init?(data: Data) {
+    #if os(macOS)
+      guard let image = NSImage(data: data) else { return nil }
+      self.init(nsImage: image)
+    #else
+      guard let image = UIImage(data: data) else { return nil }
+      self.init(uiImage: image)
+    #endif
   }
 }

@@ -48,6 +48,18 @@ public enum YouTube {
     return nil
   }
 
+  /// The channel or playlist page a YouTube feed belongs to.
+  static func pageURL(forFeedURL url: String) -> URL? {
+    guard isFeedURL(url), let items = URLComponents(string: url)?.queryItems else { return nil }
+    if let id = items.first(where: { $0.name == "channel_id" })?.value {
+      return URL(string: "https://www.youtube.com/channel/\(id)")
+    }
+    if let id = items.first(where: { $0.name == "playlist_id" })?.value {
+      return URL(string: "https://www.youtube.com/playlist?list=\(id)")
+    }
+    return nil
+  }
+
   public static func videoID(fromWatchURL url: String) -> String? {
     guard let components = URLComponents(string: url), isHost(components.host) else { return nil }
     if components.path == "/watch" {

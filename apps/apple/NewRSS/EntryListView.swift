@@ -18,7 +18,7 @@ struct EntryListView: View {
         }
         .contextMenu {
           Button(entry.isRead ? "标为未读" : "标为已读") { store.setRead(entry.id, !entry.isRead) }
-          if let link = entry.url.flatMap(URL.init(string:)) {
+          if let link = entry.webURL {
             Button("在浏览器中打开") { openURL(link) }
           }
         }

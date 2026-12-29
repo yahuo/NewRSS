@@ -25,6 +25,15 @@ public struct Entry: Identifiable, Hashable, Sendable {
   public var videoID: String?
   public var publishedAt: Date
   public var isRead: Bool
+
+  /// The entry's address when it is a web page. Feeds are free to put any
+  /// scheme there, and those must not be handed to the system to open.
+  public var webURL: URL? {
+    guard let url = url.flatMap(URL.init(string:)), let scheme = url.scheme?.lowercased(),
+      scheme == "http" || scheme == "https"
+    else { return nil }
+    return url
+  }
 }
 
 /// What the entry list is showing.
