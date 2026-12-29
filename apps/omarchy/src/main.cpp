@@ -1,14 +1,38 @@
 #include <QDir>
+#include <QFile>
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QStandardPaths>
 
 #include "backend.h"
 #include "theme.h"
+
+// Omarchy redraws an app's icon in the theme's colors from a template among the
+// user's own icons, where a package may not write, so the app puts its
+// templates there when they are missing and has the icons drawn again. Only
+// inside an Omarchy session: without OMARCHY_PATH the redraw finds none of the
+// built-in icons and takes them all away.
+static void installIconTemplates(const QString &data) {
+    if (qEnvironmentVariableIsEmpty("OMARCHY_PATH"))
+        return;
+    const QString name = "newrss-reader.svg.tpl";
+    const QDir packaged(data + "/icons");
+    bool added = false;
+    for (const QString &set : packaged.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const QDir mine(QDir::homePath() + "/.config/omarchy/icons/" + set);
+        if (mine.exists(name))
+            continue;
+        mine.mkpath(".");
+        added |= QFile::copy(packaged.filePath(set + "/" + name), mine.filePath(name));
+    }
+    if (added)
+        QProcess::startDetached("omarchy-theme-set-icons");
+}
 
 int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
@@ -33,6 +57,7 @@ int main(int argc, char *argv[]) {
     // Chinese is set in LXGW WenKai, which is installed for this app only.
     QFontDatabase::addApplicationFont(data + "/fonts/LXGWWenKai-Regular.ttf");
     QFontDatabase::addApplicationFont(data + "/fonts/LXGWWenKai-Medium.ttf");
+    installIconTemplates(data);
 
     Theme theme;
     Backend backend(data + "/backend/main.py");

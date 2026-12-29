@@ -442,14 +442,7 @@ omarchy pkg add newrss-reader
 
 应用开着时，顶栏托盘里有它的图标：左键把窗口提到前面，右键菜单里的「设置」打开设置页。新图标先出现在托盘的折叠区，要常驻顶栏就在托盘的管理列表里把它固定，列表里它叫 `newrss-reader`。关掉窗口应用就退出，图标随之消失。
 
-图标默认是包里的一张固定图。要让它跟随 Omarchy 的图标集和主题配色，以桌面用户（不要 sudo）把包里的模板放进自己的图标目录，只需一次：
-
-```bash
-for set in arcade papercraft; do
-  install -Dm644 /usr/share/newrss-reader/icons/$set/newrss-reader.svg.tpl ~/.config/omarchy/icons/$set/newrss-reader.svg.tpl
-done
-omarchy-theme-set-icons
-```
+图标跟随 Omarchy 的图标集和主题配色：应用启动时发现 `~/.config/omarchy/icons/` 里还没有自己的模板，就把包里的放进去并重画图标，所以第一次启动后图标才换成主题配色。已有的模板不会被覆盖。卸载后模板留在原处，用 `rm ~/.config/omarchy/icons/*/newrss-reader.svg.tpl && omarchy-theme-set-icons` 清掉。
 
 0.1 是 shell 插件。从它升级后，清掉它在 shell 里留下的入口；用 `install.sh` 装过的同样处理。订阅和已读状态在 `~/.local/share/newrss-reader/`，不受影响：
 
@@ -882,14 +875,7 @@ Later versions arrive with `omarchy update`. Starting the app again raises the w
 
 While the app is open it has an icon in the tray of the top bar: a click brings the window forward, and 「设置」 in its right-click menu opens the settings. A new icon starts in the tray's drawer; pin it from the tray's list, where it is named `newrss-reader`, to keep it on the bar. Closing the window quits the app and the icon goes with it.
 
-The packaged icon is one fixed picture. For Omarchy's icon sets to redraw it in the theme's colors, put the packaged templates among your own icons once, as the desktop user:
-
-```bash
-for set in arcade papercraft; do
-  install -Dm644 /usr/share/newrss-reader/icons/$set/newrss-reader.svg.tpl ~/.config/omarchy/icons/$set/newrss-reader.svg.tpl
-done
-omarchy-theme-set-icons
-```
+The icon follows Omarchy's icon sets and the theme's colors: when the app starts and its templates are not yet in `~/.config/omarchy/icons/`, it puts the packaged ones there and has the icons drawn again, so the themed icon appears after the first start. A template already there is left alone. Removing the package leaves the templates; `rm ~/.config/omarchy/icons/*/newrss-reader.svg.tpl && omarchy-theme-set-icons` clears them.
 
 0.1 was a shell plugin. After upgrading from it, or from a copy `install.sh` made, remove what it left in the shell; the subscriptions in `~/.local/share/newrss-reader/` stay:
 
