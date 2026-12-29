@@ -58,12 +58,15 @@ enum SiteIcon {
   /// `size` pixels wide.
   static func thumbnail(_ data: Data, size: Int = 64) -> Data? {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-    // An .ico holds several sizes; take the largest.
-    let widths = (0..<CGImageSourceGetCount(source)).map { index -> Int in
+    // An .ico holds several sizes; take the largest. Anything bigger than an
+    // icon has reason to be is skipped rather than decoded.
+    let widths = (0..<min(CGImageSourceGetCount(source), 16)).map { index -> Int in
       let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
-      return properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
+      let width = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
+      let height = properties?[kCGImagePropertyPixelHeight] as? Int ?? 0
+      return max(width, height) <= 4096 ? min(width, height) : 0
     }
-    guard let index = widths.indices.max(by: { widths[$0] < widths[$1] }) else { return nil }
+    guard let index = widths.indices.max(by: { widths[$0] < widths[$1] }), widths[index] > 0 else { return nil }
     let options: [CFString: Any] = [
       kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: size,
     ]
