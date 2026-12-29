@@ -8,6 +8,9 @@ final class Presentation {
   var addingFeed = false
   var importing = false
   var exporting = false
+  var showingSettings = false
+  /// The starred entry the user is asked about before it is deleted.
+  var unstarring: Entry?
   /// The built-in browser, while a page is open in it.
   var browser: Browser?
 
@@ -18,6 +21,18 @@ final class Presentation {
       browser.load(url)
     } else {
       browser = Browser(url: url)
+    }
+  }
+
+  /// Stars an entry, or asks before deleting it from the server's Read Later.
+  /// Without a server it shows where to set one.
+  func toggleStar(_ entry: Entry, in store: ReaderStore) {
+    if store.server.isEmpty {
+      showingSettings = true
+    } else if store.isStarred(entry) {
+      unstarring = entry
+    } else {
+      Task { await store.star(entry) }
     }
   }
 }
@@ -44,6 +59,11 @@ struct NewRSSApp: App {
       Window("NewRSS", id: "main") { root }
         .defaultSize(width: 1180, height: 760)
         .commands { ReaderCommands(store: try? store.get(), presentation: presentation) }
+      Settings {
+        if case .success(let store) = store {
+          SettingsView().environment(store).typeface()
+        }
+      }
     #else
       WindowGroup { root }
     #endif

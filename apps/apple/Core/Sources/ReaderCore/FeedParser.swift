@@ -57,6 +57,7 @@ private final class ParserDelegate: NSObject, XMLParserDelegate {
   private var mediaDescription = ""
   private var published: Date?
   private var updated: Date?
+  private var origin: String?
 
   // Atom `type="xhtml"` content arrives as child elements; it is re-serialised.
   private static let voidElements: Set = ["br", "img", "hr", "wbr", "source", "col", "area", "embed", "track"]
@@ -94,6 +95,7 @@ private final class ParserDelegate: NSObject, XMLParserDelegate {
       mediaDescription = ""
       published = nil
       updated = nil
+      origin = nil
     case "link":
       guard let href = attributes["href"] else { break }
       let rel = attributes["rel"] ?? "alternate"
@@ -177,6 +179,10 @@ private final class ParserDelegate: NSObject, XMLParserDelegate {
       if !value.isEmpty, parent == "item" { item?.url = value }
     case "guid", "id":
       if parent == "item" || parent == "entry" { item?.guid = value }
+    case "source":
+      // NewRSS republishes an article under an address of its own and names
+      // the original here: that is the one to open, share and save.
+      if parent == "item", FeedFetcher.isWeb(value) { origin = value }
     case "description":
       excerpt = value
     case "summary":
@@ -207,6 +213,7 @@ private final class ParserDelegate: NSObject, XMLParserDelegate {
     guard var done = item else { return }
     item = nil
 
+    if let origin { done.url = origin }
     if done.videoID == nil, let url = done.url {
       done.videoID = YouTube.videoID(fromWatchURL: url)
     }

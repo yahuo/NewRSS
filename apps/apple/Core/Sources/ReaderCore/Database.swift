@@ -65,6 +65,18 @@ final class Database {
         read INTEGER NOT NULL DEFAULT 0,
         UNIQUE(feed_id, guid)
       );
+      CREATE TABLE IF NOT EXISTS saved (
+        id INTEGER PRIMARY KEY,
+        url TEXT NOT NULL,
+        site TEXT NOT NULL,
+        title TEXT NOT NULL,
+        author TEXT,
+        summary TEXT NOT NULL,
+        content_html TEXT NOT NULL,
+        image_url TEXT,
+        published_at REAL NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS entries_published ON entries(published_at DESC);
       CREATE INDEX IF NOT EXISTS entries_feed_read ON entries(feed_id, read);
       """)
@@ -196,7 +208,21 @@ final class Database {
     }
   }
 
+  /// The saved articles come as entries with negative ids, all of them read.
   func entries(scope: Scope, unreadOnly: Bool, limit: Int = 500) throws -> [Entry] {
+    if scope == .starred {
+      return try query(
+        """
+        SELECT id, site, title, url, author, summary, image_url, published_at FROM saved
+        ORDER BY published_at DESC, id DESC LIMIT \(limit)
+        """
+      ) { row in
+        Entry(
+          id: -row.int(0), feedID: 0, feedTitle: row.string(1) ?? "", title: row.string(2) ?? "",
+          url: row.string(3), author: row.string(4), summary: row.string(5) ?? "", imageURL: row.string(6),
+          videoID: nil, publishedAt: Date(timeIntervalSince1970: row.double(7)), isRead: true)
+      }
+    }
     let (condition, parameter) = Self.filter(scope)
     return try query(
       """
@@ -215,7 +241,9 @@ final class Database {
   }
 
   func contentHTML(entryID: Int64) throws -> String {
-    try query("SELECT content_html FROM entries WHERE id = ?", [entryID]) { $0.string(0) ?? "" }.first ?? ""
+    let table = entryID < 0 ? "saved" : "entries"
+    return try query("SELECT content_html FROM \(table) WHERE id = ?", [abs(entryID)]) { $0.string(0) ?? "" }
+      .first ?? ""
   }
 
   func setRead(entryID: Int64, read: Bool) throws {
@@ -234,9 +262,55 @@ final class Database {
   private static func filter(_ scope: Scope) -> (String, Any?) {
     switch scope {
     case .all: ("1", nil)
+    case .starred: ("0", nil)
     case .folder(let name): ("f.folder = ?", name)
     case .feed(let id): ("e.feed_id = ?", id)
     }
+  }
+
+  // MARK: Read Later
+
+  /// The server's Read Later as it was last read: every sync replaces it.
+  func replaceSaved(_ items: [SavedItem]) throws {
+    try execute("BEGIN")
+    do {
+      try run("DELETE FROM saved")
+      for item in items {
+        try run(
+          """
+          INSERT OR REPLACE INTO saved (id, url, site, title, author, summary, content_html, image_url, published_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          """,
+          [
+            item.id, item.url, item.site, item.title, item.author, item.summary, item.contentHTML, item.imageURL,
+            item.publishedAt.timeIntervalSince1970,
+          ])
+      }
+      try execute("COMMIT")
+    } catch {
+      try? execute("ROLLBACK")
+      throw error
+    }
+  }
+
+  /// The server's ids of the saved articles, by their address.
+  func saved() throws -> [String: Int64] {
+    let rows = try query("SELECT url, id FROM saved") { ($0.string(0) ?? "", $0.int(1)) }
+    return Dictionary(rows, uniquingKeysWith: { first, _ in first })
+  }
+
+  func forgetSaved(id: Int64) throws {
+    try run("DELETE FROM saved WHERE id = ?", [id])
+  }
+
+  // MARK: Settings
+
+  func setting(_ key: String) throws -> String {
+    try query("SELECT value FROM settings WHERE key = ?", [key]) { $0.string(0) ?? "" }.first ?? ""
+  }
+
+  func setSetting(_ key: String, _ value: String) throws {
+    try run("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", [key, value])
   }
 
   // MARK: SQLite

@@ -27,6 +27,20 @@ import Testing
     #expect(second.imageURL == "https://example.com/cover.jpg")
   }
 
+  @Test func newrssNamesTheOriginalInSource() throws {
+    let feed = try FeedParser.parse(
+      Data(
+        """
+        <rss version="2.0"><channel><title>Republished</title>
+        <item><title>One</title><link>http://reader.test:8787/articles/1</link>
+          <guid isPermaLink="false">a</guid><source>https://example.com/one?a=1&amp;b=2</source></item>
+        <item><title>Two</title><link>https://example.com/two</link><guid isPermaLink="false">b</guid>
+          <source url="https://other.example/feed.xml">Other feed</source></item>
+        </channel></rss>
+        """.utf8))
+    #expect(feed.items.map(\.url) == ["https://example.com/one?a=1&b=2", "https://example.com/two"])
+  }
+
   @Test func atom() throws {
     let feed = try FeedParser.parse(Data(Fixtures.atom.utf8))
     #expect(feed.title == "Atom Site")

@@ -34,11 +34,17 @@ public struct Entry: Identifiable, Hashable, Sendable {
     else { return nil }
     return url
   }
+
+  /// An article of the server's Read Later rather than of a feed. These have
+  /// negative ids and no read state.
+  public var isSaved: Bool { id < 0 }
 }
 
 /// What the entry list is showing.
 public enum Scope: Hashable, Sendable {
   case all
+  /// What the NewRSS server's Read Later holds.
+  case starred
   case folder(String)
   case feed(Int64)
 }
@@ -67,6 +73,9 @@ public enum ReaderError: LocalizedError, Equatable {
   case notAFeed
   case noFeedFound
   case alreadySubscribed
+  case noServer
+  case stillSaving
+  case badReply
 
   public var errorDescription: String? {
     switch self {
@@ -75,6 +84,9 @@ public enum ReaderError: LocalizedError, Equatable {
     case .notAFeed: "内容不是 RSS 或 Atom"
     case .noFeedFound: "这个地址上没有找到订阅源"
     case .alreadySubscribed: "已经订阅过了"
+    case .noServer: "先在设置里填写 NewRSS 服务器地址"
+    case .stillSaving: "还在收藏中，稍后再试"
+    case .badReply: "服务器的回复无效"
     }
   }
 }

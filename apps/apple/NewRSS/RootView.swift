@@ -6,6 +6,9 @@ struct RootView: View {
   @Environment(ReaderStore.self) private var store
   @Environment(Presentation.self) private var presentation
   @Environment(\.scenePhase) private var scenePhase
+  #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
+  #endif
 
   @State private var scope: Scope? = .all
   @State private var entryID: Int64?
@@ -57,6 +60,30 @@ struct RootView: View {
     }
     .sheet(isPresented: $presentation.addingFeed) {
       AddFeedSheet()
+    }
+    #if os(iOS)
+      .sheet(isPresented: $presentation.showingSettings) {
+        NavigationStack { SettingsView() }
+      }
+    #else
+      .onChange(of: presentation.showingSettings) { _, wanted in
+        guard wanted else { return }
+        presentation.showingSettings = false
+        openSettings()
+      }
+    #endif
+    .confirmationDialog(
+      "从 Read Later 里删除这篇文章？",
+      isPresented: .init(get: { presentation.unstarring != nil }, set: { if !$0 { presentation.unstarring = nil } }),
+      titleVisibility: .visible
+    ) {
+      Button("删除", role: .destructive) {
+        if let entry = presentation.unstarring {
+          Task { await store.unstar(entry) }
+        }
+      }
+    } message: {
+      Text("收藏存在 NewRSS 服务器上，删除后所有设备都不再有这一篇。")
     }
     .fileImporter(isPresented: $presentation.importing, allowedContentTypes: [.opml, .xml]) { result in
       importOPML(result)
