@@ -23,6 +23,7 @@ class Service:
         self.reply = ""
         self.models = {"data": []}
         self.status = 200
+        self.moved = None  # where it sends a request for its models on to
         self.requests = []  # (path, Authorization, body)
         owner = self
 
@@ -32,6 +33,12 @@ class Service:
 
             def do_GET(self):
                 owner.requests.append((self.path, self.headers["Authorization"], None))
+                if owner.moved:
+                    self.send_response(302)
+                    self.send_header("Location", owner.moved)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 self.answer(owner.models)
 
             def do_POST(self):
@@ -135,6 +142,20 @@ class TranslationTests(unittest.TestCase):
         self.service.reply = '{"id":"s1","text":"你好。"}'
         self.assertEqual(self.ask("translate", items=LINES[:1])["translations"], {"s1": "你好。"})
         self.assertIsNone(self.service.requests[-1][1])
+
+    def test_the_key_goes_to_the_service_only(self):
+        # Not on to the address the service redirects to.
+        other = Service()
+        self.addCleanup(other.close)
+        other.models = {"data": [{"id": "small"}]}
+        self.service.moved = other.url + "/models"
+        self.assertEqual(self.ask("models", base_url=self.service.url, api_key="secret")["models"], ["small"])
+        self.assertEqual(self.service.requests[-1][1], "Bearer secret")
+        self.assertEqual(other.requests[-1], ("/v1/models", None, None))
+        # And not into what the user reads when it cannot be sent.
+        self.assertEqual(
+            self.ask("models", base_url=self.service.url, api_key="sec\nret")["error"], "API Key 里有无法发送的字符"
+        )
 
     def test_a_service_that_fails(self):
         self.ask("ai", base_url=self.service.url, api_key="secret", model="small")

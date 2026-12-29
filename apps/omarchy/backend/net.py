@@ -96,24 +96,32 @@ def get(url, etag=None, modified=None, accept=ACCEPT, limit=LIMIT):
 
 def call(method, url, payload=None, token=None, timeout=TIMEOUT):
     """A JSON request, to the NewRSS server or to the service that translates:
-    its answer. `token` is sent as the bearer of the request."""
+    its answer. `token` is sent as the bearer of the request, and not again
+    to an address the server redirects to."""
     if not is_web(url):
         raise FetchError("地址无效")
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
-    if token:
-        headers["Authorization"] = "Bearer " + token
     data = None
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
     try:
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        if token:
+            request.add_unredirected_header("Authorization", "Bearer " + token)
         with _opener.open(request, timeout=timeout) as response:
-            answer = json.loads(response.read(LIMIT))
+            body = response.read(LIMIT)
     except urllib.error.HTTPError as error:
         raise FetchError("HTTP %d" % error.code, error.code) from None
-    except (OSError, ValueError) as error:
+    except OSError as error:
         raise FetchError(str(getattr(error, "reason", None) or error) or "网络错误") from None
+    except ValueError:
+        # Not in the error's own words: they quote a header that cannot be sent, the token in it.
+        raise FetchError("API Key 里有无法发送的字符" if token else "地址无效") from None
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        answer = None
     if not isinstance(answer, dict):
         raise FetchError("服务器的回复无效")
     return answer
