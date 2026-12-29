@@ -90,6 +90,7 @@ class Reader:
             saved = self.store.saved()
         for entry in entries:
             entry["starred"] = self._is_saved(entry.pop("url"), saved)
+            entry["image"] = entry["image"] if net.is_web(entry["image"]) else ""
         return {"entries": entries}
 
     def _is_saved(self, url, saved):
