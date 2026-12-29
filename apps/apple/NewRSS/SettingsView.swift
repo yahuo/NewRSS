@@ -15,6 +15,9 @@ struct SettingsView: View {
   @State private var aiError: String?
   @State private var models: [String] = []
   @State private var bilingual = false
+  @FocusState private var editing: Field?
+
+  private enum Field { case baseURL, apiKey }
 
   #if os(macOS)
     private static let shortcuts = [
@@ -42,6 +45,7 @@ struct SettingsView: View {
         LabeledContent("Base URL") {
           TextField("Base URL", text: $ai.baseURL, prompt: Text(verbatim: "https://api.example.com/v1"))
             .labelsHidden()
+            .focused($editing, equals: .baseURL)
             #if os(iOS)
               .keyboardType(.URL)
             #endif
@@ -49,6 +53,7 @@ struct SettingsView: View {
         LabeledContent("API Key") {
           SecureField("API Key", text: $ai.apiKey, prompt: Text("不需要时留空"))
             .labelsHidden()
+            .focused($editing, equals: .apiKey)
         }
         LabeledContent("模型") {
           HStack {
@@ -107,11 +112,11 @@ struct SettingsView: View {
       ai = store.ai
       bilingual = store.bilingual
     }
-    .task(id: [ai.baseURL, ai.apiKey]) {
-      // The list is a convenience: without one the name is typed.
-      models = []
-      guard !ai.baseURL.isEmpty, (try? await Task.sleep(for: .milliseconds(600))) != nil else { return }
-      let found = (try? await store.models(of: ai)) ?? []
+    .task(id: editing == nil ? [ai.baseURL, ai.apiKey] : nil) {
+      // Not while typing: the key must not go to half an address. The list is a convenience: without
+      // one the name is typed.
+      guard editing == nil else { return }
+      let found = ai.baseURL.isEmpty ? [] : (try? await store.models(of: ai)) ?? []
       if !Task.isCancelled { models = found }
     }
     #if os(macOS)
