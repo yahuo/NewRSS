@@ -14,7 +14,7 @@ struct ArticleView: View {
   private static let appOrigin = URL(string: "http://app.newrss.reader/")
 
   var body: some View {
-    WebView(entryID: entry.id, baseURL: Self.appOrigin, open: presentation.open) {
+    WebView(entryID: entry.id, baseURL: Self.appOrigin, open: presentation.open, store: store) {
       ArticleHTML.page(
         entry: entry, contentHTML: store.contentHTML(for: entry),
         dateText: entry.publishedAt.formatted(date: .abbreviated, time: .shortened))
@@ -59,14 +59,33 @@ struct ArticleView: View {
   private typealias PlatformViewRepresentable = UIViewRepresentable
 #endif
 
+/// The scripts that put translated subtitles into the YouTube player of an
+/// article.
+@MainActor
+private enum Subtitles {
+  static let world = WKContentWorld.world(name: "subtitles")
+  static let handler = "translate"
+
+  static let scripts = [
+    script("SubtitleHook", in: .page),
+    script("Subtitles", in: world, then: "newrssSubtitles.start((items) => webkit.messageHandlers.\(handler).postMessage(items));"),
+  ]
+
+  private static func script(_ name: String, in world: WKContentWorld, then call: String = "") -> WKUserScript {
+    let source = Bundle.main.url(forResource: name, withExtension: "js").flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+    return WKUserScript(source: (source ?? "") + call, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world)
+  }
+}
+
 private struct WebView: PlatformViewRepresentable {
   let entryID: Int64
   let baseURL: URL?
   let open: (URL) -> Void
+  let store: ReaderStore
   let page: () -> String
 
   func makeCoordinator() -> Coordinator {
-    Coordinator()
+    Coordinator(store: store)
   }
 
   private func makeView(_ context: Context) -> WKWebView {
@@ -75,6 +94,8 @@ private struct WebView: PlatformViewRepresentable {
     configuration.websiteDataStore = .nonPersistent()
     configuration.preferences.isElementFullscreenEnabled = true
     configuration.setURLSchemeHandler(FontSchemeHandler(), forURLScheme: ArticleHTML.fontScheme)
+    configuration.userContentController.addScriptMessageHandler(
+      context.coordinator, contentWorld: Subtitles.world, name: Subtitles.handler)
     #if os(iOS)
       configuration.allowsInlineMediaPlayback = true
     #endif
@@ -90,8 +111,13 @@ private struct WebView: PlatformViewRepresentable {
 
   private func update(_ view: WKWebView, _ context: Context) {
     context.coordinator.open = open
-    guard context.coordinator.loadedID != entryID else { return }
+    // Setting up the translation takes effect on the video that is open.
+    guard context.coordinator.loadedID != entryID || context.coordinator.loadedAI != store.ai else { return }
     context.coordinator.loadedID = entryID
+    context.coordinator.loadedAI = store.ai
+    let scripts = view.configuration.userContentController
+    scripts.removeAllUserScripts()
+    if !store.ai.baseURL.isEmpty { Subtitles.scripts.forEach(scripts.addUserScript) }
     context.coordinator.pendingLoads += 1
     view.loadHTMLString(page(), baseURL: baseURL)
   }
@@ -104,12 +130,32 @@ private struct WebView: PlatformViewRepresentable {
     func updateUIView(_ view: WKWebView, context: Context) { update(view, context) }
   #endif
 
-  final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+  final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
+    let store: ReaderStore
     var loadedID: Int64?
+    var loadedAI: AIModel?
     /// Shows a page in the built-in browser.
     var open: (URL) -> Void = { _ in }
     /// Loads the app started that the policy below has not let through yet.
     var pendingLoads = 0
+
+    init(store: ReaderStore) {
+      self.store = store
+    }
+
+    /// Translates the lines `Subtitles.js` asks for.
+    func userContentController(
+      _ controller: WKUserContentController, didReceive message: WKScriptMessage
+    ) async -> (Any?, String?) {
+      let lines = (message.body as? [[String: String]] ?? []).compactMap { item in
+        item["id"].flatMap { id in item["text"].map { SubtitleLine(id: id, text: $0) } }
+      }
+      do {
+        return (try await store.translate(lines), nil)
+      } catch {
+        return (nil, error.localizedDescription)
+      }
+    }
 
     /// The main frame only ever shows the page the app loaded: links open in
     /// the built-in browser and anything else the feed's markup tries (a

@@ -1,8 +1,8 @@
 import ReaderCore
 import SwiftUI
 
-/// The NewRSS server the starred articles are kept on and, on the Mac, the
-/// keyboard shortcuts.
+/// The NewRSS server the starred articles are kept on, the model that translates
+/// video subtitles and, on the Mac, the keyboard shortcuts.
 struct SettingsView: View {
   @Environment(ReaderStore.self) private var store
   @Environment(\.dismiss) private var dismiss
@@ -10,6 +10,9 @@ struct SettingsView: View {
   @State private var address = ""
   @State private var isWorking = false
   @State private var error: String?
+  @State private var ai = AIModel()
+  @State private var isTryingAI = false
+  @State private var aiError: String?
 
   #if os(macOS)
     private static let shortcuts = [
@@ -35,6 +38,35 @@ struct SettingsView: View {
       } footer: {
         status
       }
+      Section {
+        // A phone's form shows no label for a bare text field.
+        LabeledContent("Base URL") {
+          TextField("Base URL", text: $ai.baseURL, prompt: Text(verbatim: "https://api.example.com/v1"))
+            .labelsHidden()
+            #if os(iOS)
+              .keyboardType(.URL)
+            #endif
+        }
+        LabeledContent("API Key") {
+          SecureField("API Key", text: $ai.apiKey, prompt: Text("不需要时留空"))
+            .labelsHidden()
+        }
+        LabeledContent("模型") {
+          TextField("模型", text: $ai.name, prompt: Text("模型名"))
+            .labelsHidden()
+        }
+        Button("保存", action: saveAI)
+          .disabled(isTryingAI)
+      } header: {
+        Text("AI 模型")
+      } footer: {
+        aiStatus.multilineTextAlignment(.leading)
+      }
+      .multilineTextAlignment(.trailing)
+      .autocorrectionDisabled()
+      #if os(iOS)
+        .textInputAutocapitalization(.never)
+      #endif
       #if os(macOS)
         Section("快捷键") {
           ForEach(Self.shortcuts, id: \.0) { name, keys in
@@ -44,7 +76,10 @@ struct SettingsView: View {
       #endif
     }
     .formStyle(.grouped)
-    .onAppear { address = store.server }
+    .onAppear {
+      address = store.server
+      ai = store.ai
+    }
     #if os(macOS)
       .frame(width: 460)
       .fixedSize(horizontal: false, vertical: true)
@@ -70,6 +105,32 @@ struct SettingsView: View {
       Text(error).foregroundStyle(.red)
     } else {
       Text("已连接，Read Later 里有 \(store.starredCount) 篇。")
+    }
+  }
+
+  @ViewBuilder private var aiStatus: some View {
+    if let aiError {
+      Text(aiError).foregroundStyle(.red)
+    } else if isTryingAI {
+      Text("正在试译…")
+    } else if store.ai.baseURL.isEmpty {
+      Text("填好后，看 YouTube 视频时自动显示双语字幕。使用 OpenAI 兼容接口。")
+    } else {
+      Text("看 YouTube 视频时自动显示双语字幕，用播放器的字幕按钮开关。")
+    }
+  }
+
+  private func saveAI() {
+    guard !isTryingAI else { return }
+    isTryingAI = true
+    aiError = nil
+    Task {
+      do {
+        try await store.setAI(ai)
+      } catch {
+        aiError = error.localizedDescription
+      }
+      isTryingAI = false
     }
   }
 

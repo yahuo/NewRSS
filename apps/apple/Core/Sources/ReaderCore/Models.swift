@@ -76,6 +76,7 @@ public enum ReaderError: LocalizedError, Equatable {
   case noServer
   case stillSaving
   case badReply
+  case noModel
 
   public var errorDescription: String? {
     switch self {
@@ -87,6 +88,7 @@ public enum ReaderError: LocalizedError, Equatable {
     case .noServer: "先在设置里填写 NewRSS 服务器地址"
     case .stillSaving: "还在收藏中，稍后再试"
     case .badReply: "服务器的回复无效"
+    case .noModel: "还没有填写模型名"
     }
   }
 }

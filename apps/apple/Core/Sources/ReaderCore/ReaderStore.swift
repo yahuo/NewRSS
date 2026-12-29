@@ -19,6 +19,8 @@ public final class ReaderStore {
   public private(set) var server = ""
   /// Why Read Later could not be read the last time.
   public private(set) var syncError: String?
+  /// What translates video subtitles.
+  public private(set) var ai = AIModel()
   /// Set when an action fails; the UI shows and clears it.
   public var errorMessage: String?
 
@@ -42,6 +44,9 @@ public final class ReaderStore {
     entries = try database.entries(scope: scope, unreadOnly: unreadOnly)
     icons = try database.icons()
     server = try database.setting("server")
+    ai = AIModel(
+      baseURL: try database.setting("ai.base-url"), apiKey: try database.setting("ai.api-key"),
+      name: try database.setting("ai.model"))
     saved = try database.saved()
   }
 
@@ -143,6 +148,28 @@ public final class ReaderStore {
     }
     syncError = nil
     await syncSaved()
+  }
+
+  /// Sets what translates video subtitles, an empty address for nothing, and
+  /// tries it out. A service that does not answer now is kept all the same.
+  public func setAI(_ input: AIModel) async throws {
+    func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var model = AIModel(baseURL: trimmed(input.baseURL), apiKey: trimmed(input.apiKey), name: trimmed(input.name))
+    while model.baseURL.hasSuffix("/") { model.baseURL.removeLast() }
+    if !model.baseURL.isEmpty {
+      guard FeedFetcher.isWeb(model.baseURL) else { throw ReaderError.invalidURL }
+      guard !model.name.isEmpty else { throw ReaderError.noModel }
+    }
+    try database.setSetting("ai.base-url", model.baseURL)
+    try database.setSetting("ai.api-key", model.apiKey)
+    try database.setSetting("ai.model", model.name)
+    ai = model
+    if !model.baseURL.isEmpty { _ = try await translate([SubtitleLine(id: "s1", text: "Hello.")]) }
+  }
+
+  /// Translates subtitles into Chinese, by the ids of the lines.
+  public func translate(_ lines: [SubtitleLine]) async throws -> [String: String] {
+    try await fetcher.translate(lines, with: ai)
   }
 
   /// Takes over the server's Read Later. A request that arrives while one
