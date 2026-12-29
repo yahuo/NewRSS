@@ -56,6 +56,7 @@ Window {
     readonly property int headHeight: 42
 
     // What the backend last told.
+    property var feeds: []
     property int starredCount: 0
     property string server: ""
     property string syncError: ""
@@ -64,6 +65,7 @@ Window {
     // What is shown.
     property var rows: []
     property string rowsText: ""
+    property var allRows: []            // with the feeds of collapsed folders
     property var scope: ({ kind: "all" })
     property bool unreadOnly: true
     property string listKey: ""         // the scope and filter the list was loaded for
@@ -93,7 +95,8 @@ Window {
         ["h / l", "换到左边 / 右边一栏"], ["Tab", "下一栏"], ["j / k", "上下移动"], ["r", "刷新"],
         ["a", "添加订阅"], ["b", "三栏 / 两栏"], [",", "设置"], ["Esc", "回到左边一栏"]] },
       { title: "订阅", keys: [
-        ["Enter", "看它的文章"], ["R", "重命名"], ["f", "移到文件夹"], ["x", "退订"], ["e", "导出 OPML"]] },
+        ["Enter", "看它的文章"], ["z", "折叠 / 展开文件夹"], ["R", "重命名"], ["f", "移到文件夹"], ["x", "退订"],
+        ["e", "导出 OPML"]] },
       { title: "文章列表", keys: [
         ["Enter", "阅读"], ["m", "已读 / 未读"], ["A", "全部标为已读"], ["u", "只看未读 / 看全部"],
         ["s", "收藏 / 取消收藏"], ["o", "打开原文"], ["v", "播放视频"]] },
@@ -208,11 +211,44 @@ Window {
       return row.kind + ":" + (row.value === undefined ? "" : row.value)
     }
 
-    function indexOfRow(key) {
-      for (var i = 0; i < rows.length; i++) {
-        if (keyOf(rows[i]) === key) return i
+    function indexOfRow(key, among) {
+      var list = among || rows
+      for (var i = 0; i < list.length; i++) {
+        if (keyOf(list[i]) === key) return i
       }
       return -1
+    }
+
+    // The row that stands for what is shown: its own, or the folder its feed
+    // is collapsed into.
+    function scopeRow() {
+      var key = keyOf(scope)
+      if (indexOfRow(key) >= 0) return key
+      var at = indexOfRow(key, allRows)
+      return at < 0 ? key : "folder:" + allRows[at].folder
+    }
+
+    function collapsedFolders() {
+      return JSON.parse(saved.collapsed)
+    }
+
+    function toggleFolder(name) {
+      var names = collapsedFolders(), at = names.indexOf(name)
+      if (at < 0) names.push(name)
+      else names.splice(at, 1)
+      saved.collapsed = JSON.stringify(names)
+      showFeeds(feeds)
+      sidebar.returnToBounds()
+    }
+
+    // The folder under the cursor, or the one its feed is in.
+    function toggleCollapsed() {
+      var row = rows[sidebarCursor]
+      var name = pane === 0 && row ? (row.kind === "folder" ? row.value : row.folder) : ""
+      if (!name) return
+      toggleFolder(name)
+      sidebarCursor = indexOfRow("folder:" + name)
+      sidebar.positionViewAtIndex(sidebarCursor, ListView.Contain)
     }
 
     function feedRow(feed, nested) {
@@ -222,8 +258,9 @@ Window {
       }
     }
 
-    function showFeeds(feeds) {
+    function showFeeds(told) {
       var folders = {}, names = [], loose = [], total = 0, i, f
+      feeds = told
       for (i = 0; i < feeds.length; i++) {
         var feed = feeds[i]
         total += feed.unread
@@ -232,33 +269,38 @@ Window {
         folders[feed.folder].push(feed)
       }
       names.sort(function(a, b) { return a.localeCompare(b) })
-      var list = [
+      var all = [
         { kind: "all", title: "全部", count: total },
         { kind: "starred", title: "收藏", count: starredCount }
       ]
+      var collapsed = collapsedFolders(), hidden = {}
       for (var n = 0; n < names.length; n++) {
-        var inside = folders[names[n]], unread = 0
+        var inside = folders[names[n]], unread = 0, closed = collapsed.indexOf(names[n]) >= 0
         for (f = 0; f < inside.length; f++) unread += inside[f].unread
-        list.push({ kind: "folder", value: names[n], title: names[n], count: unread })
-        for (f = 0; f < inside.length; f++) list.push(feedRow(inside[f], true))
+        all.push({ kind: "folder", value: names[n], title: names[n], count: unread, collapsed: closed })
+        for (f = 0; f < inside.length; f++) {
+          all.push(feedRow(inside[f], true))
+          if (closed) hidden[all.length - 1] = true
+        }
       }
-      for (i = 0; i < loose.length; i++) list.push(feedRow(loose[i], false))
+      for (i = 0; i < loose.length; i++) all.push(feedRow(loose[i], false))
 
-      var text = JSON.stringify(list)
+      var text = JSON.stringify(all)
       if (text === rowsText) return
       var cursor = rows[sidebarCursor] ? keyOf(rows[sidebarCursor]) : keyOf(scope)
       var y = sidebar.contentY
       rowsText = text
-      rows = list
+      allRows = all
+      rows = all.filter(function(row, at) { return !hidden[at] })
       sidebar.contentY = y
       pointerGate.reset()
-      if (indexOfRow(keyOf(scope)) < 0) {
+      if (indexOfRow(keyOf(scope), allRows) < 0) {
         // What was shown is gone.
         scope = { kind: "all" }
         loadEntries()
       }
       var at = indexOfRow(cursor)
-      sidebarCursor = at < 0 ? indexOfRow(keyOf(scope)) : at
+      sidebarCursor = at < 0 ? indexOfRow(scopeRow()) : at
     }
 
     function choose(index) {
@@ -274,8 +316,8 @@ Window {
     }
 
     function scopeTitle() {
-      var at = indexOfRow(keyOf(scope))
-      return at < 0 ? "" : rows[at].title
+      var at = indexOfRow(keyOf(scope), allRows)
+      return at < 0 ? "" : allRows[at].title
     }
 
     function managed(kind) {
@@ -306,6 +348,11 @@ Window {
         if (!name) return
         ask("rename_folder", { folder: row.value, name: name }, function() {
           if (scope.kind === "folder" && scope.value === row.value) scope = { kind: "folder", value: name }
+          if (row.collapsed) {
+            saved.collapsed = JSON.stringify(collapsedFolders().map(function(folder) {
+              return folder === row.value ? name : folder
+            }))
+          }
           reload()
         })
       })
@@ -593,6 +640,7 @@ Window {
       else if (text === "b") toggleSidebar()
       else if (text === "R") rename()
       else if (text === "f") moveToFolder()
+      else if (text === "z") toggleCollapsed()
       else if (text === "e") ask("export", {}, function(reply) { say("已导出到 " + reply.path) })
     }
 
@@ -623,6 +671,7 @@ Window {
     Settings {
       id: saved
       property bool sidebar: true
+      property string collapsed: "[]"   // the names of the collapsed folders, as JSON
     }
 
     Connections {
@@ -748,10 +797,11 @@ Window {
             width: sidebar.width
             row: modelData
             hasCursor: root.pane === 0 && index === root.sidebarCursor
-            current: root.keyOf(modelData) === root.keyOf(root.scope)
+            current: root.keyOf(modelData) === root.scopeRow()
             onPressed: {
               root.pane = 0
               root.choose(index)
+              if (modelData.kind === "folder") root.toggleFolder(modelData.value)
             }
             onPointerMoved: function(item, mouse) { root.pointerAt(0, index, item, mouse) }
           }

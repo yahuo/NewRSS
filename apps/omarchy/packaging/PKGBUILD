@@ -1,6 +1,6 @@
 # Maintainer: yahuo
 pkgname=newrss-reader
-pkgver=0.2.1
+pkgver=0.2.2
 pkgrel=1
 _wenkai=1.530
 pkgdesc='RSS and YouTube reader for Omarchy'
