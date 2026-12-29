@@ -1,14 +1,14 @@
 import QtQuick
 
 // One line of the sidebar: everything, the starred list, a folder or a feed.
-// `row` is { kind, title, count, icon, error, nested }.
+// `row` is { kind, title, count, icon, error, nested, collapsed }.
 RowSurface {
   id: root
 
   property var row: ({})
   readonly property string glyph: row.kind === "all" ? "\uf01c"
     : row.kind === "starred" ? "\uf005"
-    : row.kind === "folder" ? "\uf07b"
+    : row.kind === "folder" ? (row.collapsed ? "\uf07b" : "\uf114")
     : "\uf09e"
 
   signal pressed()
