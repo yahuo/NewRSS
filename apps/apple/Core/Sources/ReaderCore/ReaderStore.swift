@@ -136,7 +136,7 @@ public final class ReaderStore {
     if address != server {
       try database.setSetting("server", address)
       // Another server has another list.
-      try database.replaceSaved([])
+      try store(SavedList(items: [], feed: "", etag: ""))
       server = address
       saved = [:]
       if scope == .starred { reloadEntries() }
@@ -165,16 +165,26 @@ public final class ReaderStore {
     let server = server
     guard !server.isEmpty else { return }
     do {
-      let items = try await fetcher.readLater(server: server)
+      let list = try await fetcher.readLater(
+        server: server, feed: database.setting("saved_feed"), etag: database.setting("saved_etag"))
       guard server == self.server else { return }
-      try database.replaceSaved(items)
-      saved = try database.saved()
+      if let list {
+        try store(list)
+        saved = try database.saved()
+      }
       syncError = nil
     } catch {
       guard server == self.server else { return }
       syncError = "读不到 Read Later：\(error.localizedDescription)"
     }
     if scope == .starred { reloadEntries() }
+  }
+
+  /// The ETag goes last: one without its list would hide the list for good.
+  private func store(_ list: SavedList) throws {
+    try database.replaceSaved(list.items)
+    try database.setSetting("saved_feed", list.feed)
+    try database.setSetting("saved_etag", list.etag)
   }
 
   /// Saves an entry to the server's Read Later. The server fetches the

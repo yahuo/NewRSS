@@ -244,7 +244,7 @@ class Reader:
         with self.lock:
             if url != self.store.setting("server"):
                 self.store.set_setting("server", url)
-                self.store.replace_saved([])  # another server has another list
+                self._store_saved([], "", "")  # another server has another list
         self.sync_error = ""
         threading.Thread(target=self.sync, daemon=True).start()
         return {"url": url}
@@ -263,22 +263,50 @@ class Reader:
     def _sync(self):
         with self.lock:
             server = self.store.setting("server")
+            feed, etag = self.store.setting("saved_feed"), self.store.setting("saved_etag")
         if not server:
             return
         try:
-            items = self._read_later(server)
+            changed = self._read_later(server, feed, etag)
             with self.lock:
-                if self.store.setting("server") == server:
-                    self.store.replace_saved(items)
+                if changed and self.store.setting("server") == server:
+                    self._store_saved(*changed)
             self.sync_error = ""
         except net.FetchError as error:
             self.sync_error = "读不到 Read Later：%s" % error
         self.emit({"event": "changed"})
 
+    def _store_saved(self, items, feed, etag):
+        """The ETag goes last: one without its list would hide the list for good."""
+        self.store.replace_saved(items)
+        self.store.set_setting("saved_feed", feed)
+        self.store.set_setting("saved_etag", etag)
+
     @staticmethod
-    def _read_later(server):
-        """What the server's Read Later holds. Its list names every item; their
-        text is in its feed, which carries only the newest ones."""
+    def _read_later(server, feed, etag):
+        """What the server's Read Later holds, with the address and the ETag of
+        its feed, or None when that feed did not change since `etag`. The list
+        names every item; their text is in the feed, which carries only the
+        newest ones. The feed is read first: what is saved in between changes
+        its ETag and is seen the next time."""
+        fetched = None
+        if feed:
+            try:
+                fetched = net.refresh(feed, etag, None)
+                if fetched is None:
+                    return None
+            except net.FetchError as error:
+                if error.status != 404:  # 404: the feed goes by another name now
+                    raise
+        if fetched is None:
+            feed = ""
+            feeds = net.call("GET", server + "/api/feeds").get("feeds")
+            for row in feeds if isinstance(feeds, list) else []:
+                if isinstance(row, dict) and row.get("isManaged") and isinstance(row.get("name"), str):
+                    feed = "%s/feeds/%s.xml" % (server, quote(row["name"], safe=""))
+                    fetched = net.refresh(feed, None, None)
+                    break
+        texts = {item["url"]: item for item in fetched["feed"]["items"]} if fetched else {}
         listed = []
         while True:
             page = net.call("GET", "%s/api/read-later/items?limit=100&offset=%d" % (server, len(listed)))
@@ -288,12 +316,6 @@ class Reader:
             listed += items
             if not items or len(listed) >= page.get("total", 0):
                 break
-        texts = {}
-        feeds = net.call("GET", server + "/api/feeds").get("feeds")
-        for feed in feeds if isinstance(feeds, list) else []:
-            if isinstance(feed, dict) and feed.get("isManaged") and isinstance(feed.get("name"), str):
-                fetched = net.refresh("%s/feeds/%s.xml" % (server, quote(feed["name"], safe="")), None, None)
-                texts = {item["url"]: item for item in fetched["feed"]["items"]}
         saved = []
         for item in listed:
             if not isinstance(item, dict):
@@ -318,7 +340,7 @@ class Reader:
                     or time.time(),
                 }
             )
-        return saved
+        return saved, feed, (fetched["etag"] or "") if fetched else ""
 
     # MARK: Subscriptions
 

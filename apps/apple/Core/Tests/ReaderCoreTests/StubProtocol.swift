@@ -51,7 +51,11 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
     }
     let response = Self.lock.withLock {
       Self.seen.append(request)
-      return Self.responses[url.absoluteString] ?? Response(status: 404)
+      let response = Self.responses[url.absoluteString] ?? Response(status: 404)
+      if let etag = response.headers["ETag"], request.value(forHTTPHeaderField: "If-None-Match") == etag {
+        return Response(status: 304, headers: response.headers)
+      }
+      return response
     }
     let http = HTTPURLResponse(url: url, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: response.headers)!
     client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
