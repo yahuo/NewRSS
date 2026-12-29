@@ -433,7 +433,7 @@ SigLevel = Optional TrustAll
 Server = https://github.com/ssdev-labs/homebrew-tap/releases/download/pacman
 ```
 
-装包后以桌面用户（不要 sudo）把包里的插件接入 shell，只需一次，之后随 `omarchy update` 更新；包更新了插件后执行 `omarchy-restart-shell` 载入新版本：
+装包后以桌面用户（不要 sudo）把包里的插件接入 shell，只需一次。之后用 `omarchy update` 更新，它结束时会重启 shell 载入新版本；只用 pacman 升级时要自己执行 `omarchy-restart-shell`：
 
 ```bash
 omarchy update
@@ -855,7 +855,7 @@ SigLevel = Optional TrustAll
 Server = https://github.com/ssdev-labs/homebrew-tap/releases/download/pacman
 ```
 
-Then, as the desktop user, link the packaged plugin into the shell once; later versions arrive with `omarchy update`, and `omarchy-restart-shell` loads an updated plugin:
+Then, as the desktop user, link the packaged plugin into the shell once. Later versions arrive with `omarchy update`, which restarts the shell when it finishes; after a plain pacman upgrade, run `omarchy-restart-shell` yourself:
 
 ```bash
 omarchy update
