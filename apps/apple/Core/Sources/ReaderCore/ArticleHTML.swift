@@ -7,7 +7,24 @@ public enum ArticleHTML {
   static let policy =
     "default-src 'none'; img-src * data: blob:; media-src *; style-src 'unsafe-inline'; "
     + "frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com; "
-    + "form-action 'none'; base-uri 'none'"
+    + "font-src \(fontScheme):; form-action 'none'; base-uri 'none'"
+
+  /// The scheme the app serves its font files under.
+  public static let fontScheme = "reader-font"
+
+  /// Latin text is set in JetBrains Mono and Chinese in LXGW WenKai, which has
+  /// no weight above medium and no italic.
+  private static let fontFaces = [
+    ("JetBrains Mono", "normal", "normal", "JetBrainsMono-Regular"),
+    ("JetBrains Mono", "bold", "normal", "JetBrainsMono-Bold"),
+    ("JetBrains Mono", "normal", "italic", "JetBrainsMono-Italic"),
+    ("JetBrains Mono", "bold", "italic", "JetBrainsMono-BoldItalic"),
+    ("LXGW WenKai", "normal", "normal", "LXGWWenKai-Regular"),
+    ("LXGW WenKai", "bold", "normal", "LXGWWenKai-Medium"),
+  ].map { family, weight, style, file in
+    "@font-face { font-family: \"\(family)\"; font-weight: \(weight); font-style: \(style); "
+      + "src: local(\"\(file)\"), url(\"\(fontScheme):///\(file).ttf\"); }"
+  }.joined(separator: "\n")
 
   public static func page(entry: Entry, contentHTML: String, dateText: String) -> String {
     let title = HTMLText.escape(entry.title)
@@ -30,7 +47,7 @@ public enum ArticleHTML {
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
       <meta http-equiv="Content-Security-Policy" content="\(policy)">
-      <style>\(style)</style>
+      <style>\(fontFaces)\n\(style)</style>
       </head>
       <body>
       <header><h1>\(heading)</h1><p class="meta">\(meta)</p></header>
@@ -49,7 +66,8 @@ public enum ArticleHTML {
     html { -webkit-text-size-adjust: 100%; }
     body {
       margin: 0 auto; padding: 28px 22px 64px; max-width: 720px; color: var(--text);
-      font: 17px/1.65 -apple-system, system-ui, sans-serif; overflow-wrap: break-word;
+      font: 16px/1.7 "JetBrains Mono", "LXGW WenKai", -apple-system, system-ui, sans-serif;
+      font-synthesis: none; overflow-wrap: break-word;
     }
     header h1 { font-size: 1.6em; line-height: 1.25; margin: 0 0 8px; }
     header h1 a { color: inherit; text-decoration: none; }
@@ -60,7 +78,7 @@ public enum ArticleHTML {
     figure { margin: 1.2em 0; }
     figcaption { color: var(--muted); font-size: 0.85em; }
     pre { overflow-x: auto; padding: 12px; border: 1px solid var(--rule); border-radius: 6px; font-size: 0.85em; }
-    code { font-family: ui-monospace, Menlo, monospace; }
+    code, pre, kbd, samp { font-family: inherit; }
     blockquote { margin: 1em 0; padding-left: 14px; border-left: 3px solid var(--rule); color: var(--muted); }
     hr { border: 0; border-top: 1px solid var(--rule); }
     .video { position: relative; aspect-ratio: 16 / 9; margin: 0 0 20px; background: #000; border-radius: 8px;

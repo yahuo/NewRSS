@@ -8,6 +8,18 @@ final class Presentation {
   var addingFeed = false
   var importing = false
   var exporting = false
+  /// The built-in browser, while a page is open in it.
+  var browser: Browser?
+
+  /// Shows a web page in the built-in browser.
+  func open(_ url: URL) {
+    guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
+    if let browser {
+      browser.load(url)
+    } else {
+      browser = Browser(url: url)
+    }
+  }
 }
 
 @main
@@ -17,6 +29,14 @@ struct NewRSSApp: App {
 
   init() {
     store = Result { try ReaderStore(databasePath: ReaderStore.defaultDatabasePath()) }
+    #if os(iOS)
+      // Bar titles are drawn by UIKit, outside the reach of the font set on the views.
+      if Typeface.isAvailable {
+        let bar = UINavigationBar.appearance()
+        bar.titleTextAttributes = [.font: Typeface.font(size: 17, weight: .semibold)]
+        bar.largeTitleTextAttributes = [.font: Typeface.font(size: 34, weight: .bold)]
+      }
+    #endif
   }
 
   var body: some Scene {
@@ -32,10 +52,12 @@ struct NewRSSApp: App {
   @ViewBuilder private var root: some View {
     switch store {
     case .success(let store):
-      RootView().environment(store).environment(presentation)
+      RootView().environment(store).environment(presentation).typeface()
     case .failure(let error):
       ContentUnavailableView(
-        "无法打开数据库", systemImage: "exclamationmark.triangle", description: Text(error.localizedDescription))
+        "无法打开数据库", systemImage: "exclamationmark.triangle", description: Text(error.localizedDescription)
+      )
+      .typeface()
     }
   }
 }

@@ -23,21 +23,36 @@ struct RootView: View {
     } content: {
       EntryListView(selection: $entryID)
     } detail: {
-      if let entry = store.entries.first(where: { $0.id == entryID }) {
-        ArticleView(entry: entry)
-      } else {
-        ContentUnavailableView("未选择文章", systemImage: "doc.text")
+      ZStack {
+        if let entry = store.entries.first(where: { $0.id == entryID }) {
+          ArticleView(entry: entry)
+        } else {
+          ContentUnavailableView("未选择文章", systemImage: "doc.text")
+        }
+        #if os(macOS)
+          // The browser covers the article, which keeps its place underneath.
+          if let browser = presentation.browser {
+            BrowserView(browser: browser)
+          }
+        #endif
       }
     }
+    #if os(iOS)
+      .fullScreenCover(item: $presentation.browser) { browser in
+        NavigationStack { BrowserView(browser: browser) }
+      }
+    #endif
     .onChange(of: scope) { _, new in
       guard let new else { return }
       entryID = nil
+      presentation.browser = nil
       store.show(new)
     }
     .onChange(of: store.scope) { _, new in
       if scope != nil { scope = new }
     }
     .onChange(of: entryID) { _, new in
+      presentation.browser = nil
       if let new { store.setRead(new, true) }
     }
     .sheet(isPresented: $presentation.addingFeed) {
