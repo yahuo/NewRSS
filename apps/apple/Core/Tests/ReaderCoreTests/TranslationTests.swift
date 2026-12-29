@@ -48,6 +48,29 @@ struct TranslationTests {
     await #expect(throws: ReaderError.badReply) { try await fetcher.translate(lines, with: model) }
   }
 
+  @Test func listsTheModels() async throws {
+    let url = "http://ai-models.test/v1/models"
+    let store = try store()
+    let model = AIModel(baseURL: " http://ai-models.test/v1/", apiKey: "key ")
+    StubProtocol.set(url, .init(body: "{\"object\":\"list\",\"data\":[{\"id\":\"small\"},{\"id\":\"large\"},{\"id\":\"small\"}]}"))
+    #expect(try await store.models(of: model) == ["large", "small"])
+    #expect(StubProtocol.requests(to: url).last?.value(forHTTPHeaderField: "Authorization") == "Bearer key")
+    #expect(store.ai == AIModel())
+    StubProtocol.set(url, .init(body: "<html>"))
+    await #expect(throws: ReaderError.badReply) { try await store.models(of: model) }
+    StubProtocol.set(url, .init(status: 404))
+    await #expect(throws: ReaderError.http(404)) { try await store.models(of: model) }
+  }
+
+  @Test func keepsTheSubtitleStyle() throws {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let store = try ReaderStore(databasePath: path)
+    #expect(!store.bilingual)
+    try store.setBilingual(true)
+    #expect(try ReaderStore(databasePath: path).bilingual)
+  }
+
   @Test func keepsTheSettingAndReportsWhatIsWrong() async throws {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
     defer { try? FileManager.default.removeItem(atPath: path) }

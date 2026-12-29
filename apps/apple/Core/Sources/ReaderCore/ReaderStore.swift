@@ -21,6 +21,8 @@ public final class ReaderStore {
   public private(set) var syncError: String?
   /// What translates video subtitles.
   public private(set) var ai = AIModel()
+  /// Whether subtitles show the original line above the Chinese one.
+  public private(set) var bilingual = false
   /// Set when an action fails; the UI shows and clears it.
   public var errorMessage: String?
 
@@ -47,6 +49,7 @@ public final class ReaderStore {
     ai = AIModel(
       baseURL: try database.setting("ai.base-url"), apiKey: try database.setting("ai.api-key"),
       name: try database.setting("ai.model"))
+    bilingual = try database.setting("subtitles.bilingual") == "1"
     saved = try database.saved()
   }
 
@@ -153,9 +156,7 @@ public final class ReaderStore {
   /// Sets what translates video subtitles, an empty address for nothing, and
   /// tries it out. A service that does not answer now is kept all the same.
   public func setAI(_ input: AIModel) async throws {
-    func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var model = AIModel(baseURL: trimmed(input.baseURL), apiKey: trimmed(input.apiKey), name: trimmed(input.name))
-    while model.baseURL.hasSuffix("/") { model.baseURL.removeLast() }
+    let model = input.tidied
     if !model.baseURL.isEmpty {
       guard FeedFetcher.isWeb(model.baseURL) else { throw ReaderError.invalidURL }
       guard !model.name.isEmpty else { throw ReaderError.noModel }
@@ -165,6 +166,16 @@ public final class ReaderStore {
     try database.setSetting("ai.model", model.name)
     ai = model
     if !model.baseURL.isEmpty { _ = try await translate([SubtitleLine(id: "s1", text: "Hello.")]) }
+  }
+
+  /// The models the service offers, for the settings to choose from.
+  public func models(of input: AIModel) async throws -> [String] {
+    try await fetcher.models(of: input.tidied)
+  }
+
+  public func setBilingual(_ value: Bool) throws {
+    try database.setSetting("subtitles.bilingual", value ? "1" : "")
+    bilingual = value
   }
 
   /// Translates subtitles into Chinese, by the ids of the lines.

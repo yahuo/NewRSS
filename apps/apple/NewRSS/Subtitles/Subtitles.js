@@ -1,6 +1,6 @@
 // Chinese subtitles for the YouTube player embedded in an article: the player's own captions become
-// sentences, sentences are translated ahead of playback and shown with the original line over the
-// video. Runs in the player's frame, in a script world of its own; SubtitleHook.js, in the page's
+// sentences, sentences are translated ahead of playback and shown over the video, with the original
+// line if wanted. Runs in the player's frame, in a script world of its own; SubtitleHook.js, in the page's
 // world, hands over the captions. The host app starts it with the function that translates.
 (() => {
   const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
@@ -286,6 +286,14 @@
     return Math.round(Math.min(38, Math.max(14, height * 0.042)));
   }
 
+  // With the original hidden, it still stands in while there is no translation to show.
+  function subtitleLines(track, translations, cue, time, bilingual) {
+    const sentence = track.sentences[findCue(track.sentences, time)];
+    const result = sentence && translations.get(sentence.text);
+    const translated = result ? subtitlePunctuation(translationAt(result, sentence, cue, time)) : "";
+    return { original: bilingual || !translated ? cue?.text ?? "" : "", translated };
+  }
+
   const playerStyle = "#movie_player[data-newrss-subtitles] .ytp-caption-window-container{opacity:0!important}";
   const viewStyle = ":host{all:initial!important;position:absolute!important;inset:0!important;z-index:41!important;display:block!important;pointer-events:none!important}" +
     ".box{position:absolute;left:4%;right:4%;display:flex;flex-direction:column;align-items:center;gap:.12em;" +
@@ -297,7 +305,7 @@
     "font:13px/1.5 system-ui,sans-serif;pointer-events:auto;cursor:pointer}.pill[hidden]{display:none}";
 
   // translate(items) takes [{ id, text }] and resolves to { id: translation }.
-  function start(translate) {
+  function start(translate, bilingual = false) {
     const id = embeddedVideo(location);
     if (!id) return;
     // By sentence: null while it is being translated, "" when the model gave nothing for it.
@@ -305,6 +313,7 @@
     let track = null, running = 0, nextId = 0, failure = "";
     let clicked = false, scheduledAt = -Infinity, scheduledTime = NaN;
     let host, box, original, translated, pill;
+    let nativeTrack = null, nativeSource = null, nativeCues = new Map(), nativeAt = -Infinity;
 
     addEventListener("message", (event) => {
       if (event.source !== window || event.origin !== location.origin) return;
@@ -363,6 +372,44 @@
       if (text) { const span = document.createElement("span"); span.textContent = text; line.append(span); }
     }
 
+    // The iPhone's full screen player shows the video without the page, so there the subtitles go
+    // into a text track of the video, ahead of playback.
+    function updateNative(video, showing) {
+      if (nativeSource?.video !== video || nativeSource.track !== track) {
+        if (nativeTrack) nativeTrack.mode = "disabled";
+        nativeTrack = nativeSource = null;
+      }
+      if (!showing) {
+        if (nativeTrack) nativeTrack.mode = "disabled";
+        return;
+      }
+      if (!nativeTrack) {
+        nativeTrack = video.addTextTrack("subtitles", "中文", "zh-CN");
+        nativeSource = { video, track };
+        nativeCues = new Map();
+        nativeAt = -Infinity;
+      }
+      for (const other of video.textTracks) {
+        const mode = other === nativeTrack ? "showing" : "disabled";
+        if (other.mode !== mode) other.mode = mode;
+      }
+      const now = performance.now();
+      if (now - nativeAt < 500) return;
+      nativeAt = now;
+      const time = video.currentTime * 1000;
+      for (let i = firstFrom(track.cues, time); i < track.cues.length && track.cues[i].start < time + 90000; i++) {
+        const { start, end } = track.cues[i];
+        const lines = subtitleLines(track, translations, track.cues[i], Math.max(start, Math.min(time, end - 1)), bilingual);
+        const text = [lines.original, lines.translated].filter(Boolean).join("\n");
+        const shown = nativeCues.get(i);
+        if (shown?.text === text) continue;
+        if (shown) nativeTrack.removeCue(shown);
+        const cue = new VTTCue(start / 1000, end / 1000, text);
+        nativeTrack.addCue(cue);
+        nativeCues.set(i, cue);
+      }
+    }
+
     function update() {
       const player = document.querySelector("#movie_player");
       const video = player?.querySelector("video");
@@ -371,7 +418,9 @@
       // YouTube has two sets of controls: one inside the player and one that covers it.
       const button = document.querySelector(".ytmClosedCaptioningButtonButton, .ytp-subtitles-button");
       const covered = !player.contains(button);
-      const parent = covered ? document.body : player;
+      // Only what is inside the full screen element is visible.
+      const full = document.fullscreenElement ?? document.webkitFullscreenElement;
+      const parent = full && full !== video && !full.contains(covered ? document.body : player) ? full : covered ? document.body : player;
       if (host.parentElement !== parent) parent.append(host);
       const on = button?.getAttribute("aria-pressed") === "true";
       const ad = player.classList.contains("ad-showing");
@@ -381,6 +430,8 @@
       player.toggleAttribute("data-newrss-subtitles", showing);
       box.hidden = !showing;
       pill.hidden = !showing || !failure;
+      const native = video.webkitDisplayingFullscreen === true;
+      updateNative(video, showing && native);
       if (!showing) return;
       pill.textContent = `字幕翻译失败：${failure}，点击重试`;
       const controls = document.querySelector(covered ? ".player-controls-bottom" : ".ytp-chrome-bottom");
@@ -391,20 +442,21 @@
       const time = video.currentTime * 1000;
       // The original follows the caption line; the translation follows its whole sentence.
       const cue = track.cues[findCue(track.cues, time)];
-      const sentence = track.sentences[findCue(track.sentences, time)];
-      const result = sentence && translations.get(sentence.text);
-      setLine(original, cue?.text ?? "");
-      setLine(translated, result ? subtitlePunctuation(translationAt(result, sentence, cue, time)) : "");
+      const lines = subtitleLines(track, translations, cue, time, bilingual);
+      setLine(original, lines.original);
+      setLine(translated, lines.translated);
       schedule(time, video.playbackRate);
     }
     (function tick() {
       requestAnimationFrame(tick);
       update();
     })();
+    // The page may not be drawn behind the full screen player.
+    document.addEventListener("timeupdate", update, true);
   }
 
   globalThis.newrssSubtitles = {
     start, buildCues, buildSentences, translationAt, subtitlePunctuation, findCue, parseTimedText, capture, embeddedVideo,
-    nextBatches,
+    nextBatches, subtitleLines,
   };
 })();

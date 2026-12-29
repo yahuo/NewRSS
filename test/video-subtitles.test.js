@@ -76,6 +76,20 @@ test('switches once to Chinese captions or those in the spoken language', async 
   assert.deepEqual(await hook([ar], url('ar')), { switched: [], handed: ['ar'] });
 });
 
+test('shows Chinese only unless both are wanted, and the original while there is no translation', () => {
+  const yt = load();
+  const cue = { start: 0, end: 2000, text: 'Hello world.' };
+  const track = { cues: [cue], sentences: [{ ...cue }] };
+  const lines = (translations, bilingual) => plain(yt.subtitleLines(track, new Map(translations), cue, 500, bilingual));
+  const known = [['Hello world.', '你好，世界']];
+  assert.deepEqual(lines(known, false), { original: '', translated: '你好，世界' });
+  assert.deepEqual(lines(known, true), { original: 'Hello world.', translated: '你好，世界' });
+  assert.deepEqual(lines([], false), { original: 'Hello world.', translated: '' });
+  assert.deepEqual(lines([['Hello world.', null]], false), { original: 'Hello world.', translated: '' });
+  // Chinese captions have no sentences to translate.
+  assert.deepEqual(plain(yt.subtitleLines({ cues: [cue], sentences: [] }, new Map(), cue, 500, false)), { original: 'Hello world.', translated: '' });
+});
+
 test('applies only to a YouTube player embedded by video id', () => {
   const yt = load();
   const id = (address) => yt.embeddedVideo(new URL(address));
