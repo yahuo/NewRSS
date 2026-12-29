@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Window
 import QtCore
+import Qt.labs.platform as Platform
 
 // The NewRSS reader: subscriptions on the left, the entries of what is chosen
 // there in the middle, the article on the right. A Python process keeps the
@@ -17,6 +18,34 @@ Window {
   height: 800
   minimumWidth: 900
   minimumHeight: 560
+
+  // For a second start of the app, and for the icon in the tray.
+  function bringForward() {
+    show()
+    raise()
+    requestActivate()
+  }
+
+  // The icon in the tray of Omarchy's bar. A click brings the window forward,
+  // and the menu on its right button opens the settings.
+  Platform.SystemTrayIcon {
+    visible: true
+    icon.name: "newrss-reader"
+    tooltip: "NewRSS"
+    onActivated: function(reason) {
+      if (reason === Platform.SystemTrayIcon.Trigger) window.bringForward()
+    }
+
+    menu: Platform.Menu {
+      Platform.MenuItem {
+        text: "设置"
+        onTriggered: {
+          window.bringForward()
+          root.openSettings()
+        }
+      }
+    }
+  }
 
   Item {
     id: root

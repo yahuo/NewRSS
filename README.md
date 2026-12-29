@@ -440,6 +440,8 @@ omarchy pkg add newrss-reader
 
 之后用 `omarchy update` 更新。从应用启动器打开 NewRSS，或执行 `newrss-reader`；应用已经开着时，再次启动只会把它的窗口提到前面。网页和视频在 Omarchy 的 web app 窗口里打开。按 `b` 或文章列表左上角的按钮在三栏和两栏（收起订阅栏）之间切换；快捷键列在设置页（`,`）里。
 
+应用开着时，顶栏托盘里有它的图标：左键把窗口提到前面，右键菜单里的「设置」打开设置页。新图标先出现在托盘的折叠区，要常驻顶栏就在托盘的管理列表里把它固定，列表里它叫 `newrss-reader`。关掉窗口应用就退出，图标随之消失。
+
 图标默认是包里的一张固定图。要让它跟随 Omarchy 的图标集和主题配色，以桌面用户（不要 sudo）把包里的模板放进自己的图标目录，只需一次：
 
 ```bash
@@ -456,7 +458,7 @@ omarchy plugin disable newrss.reader
 rm -rf ~/.config/omarchy/plugins/newrss.reader ~/.local/share/applications/NewRSS.desktop
 ```
 
-也可以从源码构建，需要 `cmake`、`qt6-base`、`qt6-declarative` 和 `python`：
+也可以从源码构建，需要 `cmake`、`qt6-base`、`qt6-declarative`、`qt6-svg` 和 `python`：
 
 ```bash
 cd apps/omarchy
@@ -878,6 +880,8 @@ newrss-reader   # or open NewRSS from the app launcher
 
 Later versions arrive with `omarchy update`. Starting the app again raises the window that is already open. `b`, or the button at the top left of the article list, switches between three columns and two (the subscriptions folded away); the other shortcuts are listed in the settings (`,`).
 
+While the app is open it has an icon in the tray of the top bar: a click brings the window forward, and 「设置」 in its right-click menu opens the settings. A new icon starts in the tray's drawer; pin it from the tray's list, where it is named `newrss-reader`, to keep it on the bar. Closing the window quits the app and the icon goes with it.
+
 The packaged icon is one fixed picture. For Omarchy's icon sets to redraw it in the theme's colors, put the packaged templates among your own icons once, as the desktop user:
 
 ```bash
@@ -894,7 +898,7 @@ omarchy plugin disable newrss.reader
 rm -rf ~/.config/omarchy/plugins/newrss.reader ~/.local/share/applications/NewRSS.desktop
 ```
 
-Or build from source, which needs `cmake`, `qt6-base`, `qt6-declarative` and `python`:
+Or build from source, which needs `cmake`, `qt6-base`, `qt6-declarative`, `qt6-svg` and `python`:
 
 ```bash
 cd apps/omarchy
