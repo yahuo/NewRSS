@@ -423,15 +423,41 @@ cd apps/apple/Core && swift test
 
 ### Omarchy
 
-Omarchy 4 的 shell 插件（Quickshell），跟随系统主题。需要 `python3` 和 `curl`；装了 ImageMagick 时能显示 WebP/AVIF 图片。
+Omarchy 4 的 shell 插件（Quickshell），跟随系统主题。装了 ImageMagick 时能显示 WebP/AVIF 图片。
+
+从 pacman 仓库 r12a 安装 `newrss-reader`（包未签名，自带霞鹜文楷）。在 `/etc/pacman.conf` 末尾加入：
+
+```ini
+[r12a]
+SigLevel = Optional TrustAll
+Server = https://github.com/ssdev-labs/homebrew-tap/releases/download/pacman
+```
+
+装包后以桌面用户（不要 sudo）把包里的插件接入 shell，只需一次，之后随 `omarchy update` 更新：
+
+```bash
+omarchy update
+omarchy pkg add newrss-reader
+ln -sfn /usr/share/newrss-reader/plugin ~/.config/omarchy/plugins/newrss.reader
+OMARCHY_SHELL_IPC_TIMEOUT=30s omarchy-shell shell rescanPlugins && omarchy plugin enable newrss.reader
+```
+
+也可以从源码安装，需要 `python3` 和 `curl`。用它装过、再换成包时，先删掉 `~/.config/omarchy/plugins/newrss.reader` 和 `~/.local/share/applications/NewRSS.desktop`，再执行上面的链接命令：
 
 ```bash
 sh apps/omarchy/install.sh
-omarchy-shell shell summon newrss.reader ""   # 或从应用启动器打开 NewRSS
 cd apps/omarchy && python3 -m unittest discover -s tests
 ```
 
-网页和视频在 Omarchy 的 web app 窗口里打开；快捷键列在面板的设置页里。
+从应用启动器打开 NewRSS，或执行 `omarchy-shell shell summon newrss.reader ""`。网页和视频在 Omarchy 的 web app 窗口里打开；快捷键列在面板的设置页里。
+
+发包：`apps/omarchy/packaging/PKGBUILD` 固定到一个已推送的提交，改好其中的 `pkgver`、`_commit` 和校验和后，在一台 Arch 机器上构建并上传，不经过 GitHub Actions：
+
+```bash
+cd apps/omarchy/packaging
+./build.sh                                 # 在干净的 Arch 容器里构建，需要 podman
+./publish.sh newrss-reader-*.pkg.tar.zst   # 加入 r12a 仓库，需要能写 ssdev-labs/homebrew-tap 的 gh 登录
+```
 
 ## 本地验证
 
@@ -821,13 +847,32 @@ open apps/apple/NewRSS.xcodeproj   # scheme NewRSS
 cd apps/apple/Core && swift test
 ```
 
-Omarchy (a shell plugin for Omarchy 4's Quickshell shell; needs `python3` and `curl`, and ImageMagick for WebP/AVIF pictures):
+Omarchy (a shell plugin for Omarchy 4's Quickshell shell; ImageMagick adds WebP/AVIF pictures). Install `newrss-reader` from the r12a pacman repository; the packages are not signed. Add this to the end of `/etc/pacman.conf`:
+
+```ini
+[r12a]
+SigLevel = Optional TrustAll
+Server = https://github.com/ssdev-labs/homebrew-tap/releases/download/pacman
+```
+
+Then, as the desktop user, link the packaged plugin into the shell once; later versions arrive with `omarchy update`:
+
+```bash
+omarchy update
+omarchy pkg add newrss-reader
+ln -sfn /usr/share/newrss-reader/plugin ~/.config/omarchy/plugins/newrss.reader
+OMARCHY_SHELL_IPC_TIMEOUT=30s omarchy-shell shell rescanPlugins && omarchy plugin enable newrss.reader
+omarchy-shell shell summon newrss.reader ""   # or open NewRSS from the app launcher
+```
+
+Or install from source, which needs `python3` and `curl`. When moving from it to the package, delete `~/.config/omarchy/plugins/newrss.reader` and `~/.local/share/applications/NewRSS.desktop` first:
 
 ```bash
 sh apps/omarchy/install.sh
-omarchy-shell shell summon newrss.reader ""
 cd apps/omarchy && python3 -m unittest discover -s tests
 ```
+
+To publish, point `pkgver`, `_commit` and the checksums in `apps/omarchy/packaging/PKGBUILD` at a pushed commit, then run `./build.sh` (a clean Arch container; needs podman) and `./publish.sh newrss-reader-*.pkg.tar.zst` (needs a gh login that may write to ssdev-labs/homebrew-tap) in that folder. Neither uses GitHub Actions.
 
 ## Local Verification
 
