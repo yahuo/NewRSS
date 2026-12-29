@@ -1,4 +1,4 @@
-"""The reader's backend: one process per open panel, speaking JSON lines.
+"""The reader's backend: one process per open window, speaking JSON lines.
 
 A request is {"id": n, "cmd": name, …} on stdin and is answered by
 {"id": n, "ok": true, …} or {"id": n, "ok": false, "error": text} on stdout.
@@ -57,7 +57,7 @@ class Reader:
             reply.update(command(request) or {})
         except (Failure, net.FetchError) as error:
             reply = {"id": request.get("id"), "ok": False, "error": str(error)}
-        except Exception as error:  # a broken request must not take the panel's backend down
+        except Exception as error:  # a broken request must not take the window's backend down
             reply = {"id": request.get("id"), "ok": False, "error": "%s: %s" % (type(error).__name__, error)}
         self.emit(reply)
 
@@ -74,7 +74,7 @@ class Reader:
         return {"feeds": feeds, "starred": starred, "server": server, "sync_error": self.sync_error}
 
     def _icon_file(self, icon):
-        """The panel draws logos from files: the stored bytes, written out once."""
+        """The window draws logos from files: the stored bytes, written out once."""
         if not icon:
             return ""
         path = os.path.join(self.icon_dir, "%08x-%d" % (zlib.crc32(icon), len(icon)))
@@ -143,8 +143,8 @@ class Reader:
             raise Failure("无法打开：%s" % error) from None
 
     def cmd_picture(self, request):
-        """A picture the shell failed to show, as a file it can draw: one it
-        has no reader for is converted, one its server refused to the shell is
+        """A picture the window failed to show, as a file it can draw: one it
+        has no reader for is converted, one its server refused to the window is
         fetched here."""
         url = request.get("url")
         if not net.is_web(url):
@@ -497,7 +497,7 @@ def main():
             threading.Thread(target=reader.handle, args=(request,), daemon=True).start()
         else:
             reader.handle(request)
-    # The panel closed. Fetches still under way are not worth waiting for.
+    # The window closed. Fetches still under way are not worth waiting for.
     sys.stdout.flush()
     os._exit(0)
 

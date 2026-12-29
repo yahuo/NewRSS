@@ -1,5 +1,4 @@
 import QtQuick
-import qs.Commons
 
 // Text in the reader's two typefaces: JetBrains Mono, with the Chinese runs in
 // LXGW WenKai. `value` is plain text: markup in it is shown, not interpreted.
@@ -20,8 +19,8 @@ Text {
 
   textFormat: Text.RichText
   text: mixed(value)
-  color: Color.foreground
+  color: theme.foreground
   font.family: "JetBrainsMono Nerd Font"
-  font.pixelSize: Style.font.body
+  font.pixelSize: Sizes.body
   clip: true
 }

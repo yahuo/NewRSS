@@ -1,6 +1,6 @@
-"""Feed markup as blocks the panel can draw.
+"""Feed markup as blocks the window can draw.
 
-The shell has no web view: text goes to Qt's rich text, which knows a small
+The window has no web view: text goes to Qt's rich text, which knows a small
 subset of HTML, and each picture becomes an item of its own. Nothing but that
 subset gets through, and every address that does is a web address.
 """
@@ -14,7 +14,7 @@ from net import is_web
 
 CJK_FONT = "LXGW WenKai"
 # Chinese, Japanese and Korean text and its punctuation, drawn in the Chinese
-# font; everything else stays in the panel's Latin font.
+# font; everything else stays in the window's Latin font.
 _CJK = re.compile("[\u2e80-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]+")
 
 _KEPT = {

@@ -1,5 +1,4 @@
 import QtQuick
-import qs.Commons
 
 // The article the backend prepared: its title, where it is from, the video
 // or the feed's picture, then text and pictures in the order they came.
@@ -8,15 +7,15 @@ Item {
 
   property var article: null
   property var reader: null
-  readonly property color dim: Qt.darker(Color.foreground, 1.4)
-  readonly property int margin: Style.space(28)
+  readonly property color dim: Qt.darker(theme.foreground, 1.4)
+  readonly property int margin: 28
   // What rich text has no property for. The line height is a share of the
   // font's own line, which is already a third more than its size.
   readonly property string sheet: "<style>"
     + "p, li, div, blockquote, td, th { line-height: 125%; }"
     + "pre, code { font-family: 'JetBrainsMono Nerd Font'; }"
     + "pre { white-space: pre-wrap; }"
-    + "a { color: " + Color.accent + "; }"
+    + "a { color: " + theme.accent + "; }"
     + "</style>"
 
   signal linkActivated(string url)
@@ -49,15 +48,15 @@ Item {
       id: column
       x: Math.round((page.width - width) / 2)
       y: root.margin
-      width: Math.min(page.width - root.margin * 2, Style.space(760))
-      spacing: Style.space(14)
+      width: Math.min(page.width - root.margin * 2, 760)
+      spacing: 14
       visible: root.article !== null
 
       FontText {
         width: parent.width
         value: root.article ? root.article.title : ""
         wrapMode: Text.Wrap
-        font.pixelSize: Style.font.display
+        font.pixelSize: Sizes.display
         font.bold: true
       }
 
@@ -65,7 +64,7 @@ Item {
         width: parent.width
         value: root.article ? root.line() : ""
         wrapMode: Text.Wrap
-        font.pixelSize: Style.font.body
+        font.pixelSize: Sizes.body
         color: root.dim
       }
 
@@ -73,8 +72,8 @@ Item {
         visible: root.article !== null && root.article.video
         width: parent.width
         height: Math.round(width * 9 / 16)
-        radius: Style.cornerRadius
-        color: Util.alpha(Color.foreground, 0.06)
+        radius: theme.radius
+        color: Qt.alpha(theme.foreground, 0.06)
         clip: true
 
         Picture {
@@ -87,18 +86,18 @@ Item {
 
         Rectangle {
           anchors.centerIn: parent
-          width: Style.space(64)
+          width: 64
           height: width
           radius: width / 2
-          color: Util.alpha(Color.background, 0.8)
+          color: Qt.alpha(theme.background, 0.8)
 
           Text {
             anchors.centerIn: parent
-            anchors.horizontalCenterOffset: Style.space(2)
+            anchors.horizontalCenterOffset: 2
             text: "\uf04b"
-            color: Color.foreground
+            color: theme.foreground
             font.family: "JetBrainsMono Nerd Font"
-            font.pixelSize: Style.font.display
+            font.pixelSize: Sizes.display
           }
         }
 
@@ -138,9 +137,9 @@ Item {
             textFormat: Text.RichText
             text: block.isPicture ? "" : root.sheet + block.modelData.html
             wrapMode: Text.Wrap
-            color: Color.foreground
+            color: theme.foreground
             font.family: "JetBrainsMono Nerd Font"
-            font.pixelSize: Style.font.heading
+            font.pixelSize: Sizes.heading
             onLinkActivated: function(link) { root.linkActivated(link) }
 
             HoverHandler {
@@ -164,7 +163,7 @@ Item {
         width: parent.width
         value: "这里只有标题，按 Enter 打开原文。"
         wrapMode: Text.Wrap
-        font.pixelSize: Style.font.subtitle
+        font.pixelSize: Sizes.subtitle
         color: root.dim
       }
     }

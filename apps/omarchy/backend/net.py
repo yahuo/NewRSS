@@ -221,7 +221,7 @@ def icon_candidates(page_url, page):
 
 
 def is_image(data):
-    """A format the shell can draw, told by its first bytes."""
+    """A format the window can draw, told by its first bytes."""
     return (
         data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"\x00\x00\x01\x00", b"BM"))
         and len(data) > 16
@@ -229,7 +229,7 @@ def is_image(data):
 
 
 def drawable(data):
-    """`data` as a picture the shell can draw: as it is, or turned into PNG
+    """`data` as a picture the window can draw: as it is, or turned into PNG
     when it is WebP or AVIF, which Qt reads only with a package Omarchy does
     not install. None when it is neither."""
     if is_image(data):
