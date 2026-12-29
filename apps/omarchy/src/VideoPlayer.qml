@@ -64,7 +64,7 @@ WebEngineView {
       "<!doctype html><style>"
       + "html, body { height: 100%; margin: 0; overflow: hidden; background: black; }"
       + "iframe { display: block; width: 100%; height: 100%; border: 0; }"
-      + "</style><iframe name=\"player\" src=\"https://www.youtube-nocookie.com/embed/" + video + "?autoplay=1\""
+      + "</style><iframe name=\"player\" src=\"https://www.youtube-nocookie.com/embed/" + video + "?autoplay=1" + (subtitles ? "&cc_load_policy=1" : "") + "\""
       + " allow=\"autoplay; encrypted-media; picture-in-picture; fullscreen\""
       + " referrerpolicy=\"strict-origin-when-cross-origin\"></iframe>",
       "http://app.newrss.reader/")
