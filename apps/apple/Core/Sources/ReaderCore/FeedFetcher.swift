@@ -17,7 +17,7 @@ public enum Subscription: Sendable {
 public struct FeedFetcher: Sendable {
   public static let userAgent = "NewRSS/1.0"
 
-  private let session: URLSession
+  let session: URLSession
 
   public init(session: URLSession? = nil) {
     if let session {
@@ -106,6 +106,12 @@ public struct FeedFetcher: Sendable {
       url.host?.isEmpty == false
     else { throw ReaderError.invalidURL }
     return url
+  }
+
+  /// Whether the text is an http or https address.
+  static func isWeb(_ text: String) -> Bool {
+    guard let url = URL(string: text), let scheme = url.scheme?.lowercased() else { return false }
+    return (scheme == "http" || scheme == "https") && url.host?.isEmpty == false
   }
 
   static func discoverFeedURL(html: String, base: URL) -> URL? {

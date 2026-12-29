@@ -31,6 +31,21 @@ struct SidebarView: View {
       Label("全部", systemImage: "tray.full")
         .badge(count: store.totalUnread)
         .tag(Scope.all)
+      Label {
+        HStack(spacing: 4) {
+          Text("收藏")
+          if let error = store.syncError {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .font(.caption)
+              .foregroundStyle(.orange)
+              .help(error)
+          }
+        }
+      } icon: {
+        Image(systemName: "star")
+      }
+      .badge(count: store.starredCount)
+      .tag(Scope.starred)
 
       ForEach(store.folders, id: \.self) { folder in
         folderRow(folder)
@@ -49,6 +64,11 @@ struct SidebarView: View {
       .navigationSplitViewColumnWidth(min: 200, ideal: 240)
     #endif
     .toolbar {
+      #if os(iOS)
+        ToolbarItem(placement: .topBarLeading) {
+          Button("设置", systemImage: "gearshape") { presentation.showingSettings = true }
+        }
+      #endif
       ToolbarItemGroup {
         if store.isRefreshing {
           ProgressView().controlSize(.small)

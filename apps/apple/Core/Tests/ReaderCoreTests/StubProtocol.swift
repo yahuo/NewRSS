@@ -37,6 +37,18 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
 
   override func startLoading() {
     let url = request.url!
+    // A body reaches a protocol as a stream; it is put back for the tests to read.
+    var request = request
+    if let stream = request.httpBodyStream {
+      var body = Data()
+      var buffer = [UInt8](repeating: 0, count: 4096)
+      stream.open()
+      while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 {
+        body.append(buffer, count: count)
+      }
+      stream.close()
+      request.httpBody = body
+    }
     let response = Self.lock.withLock {
       Self.seen.append(request)
       return Self.responses[url.absoluteString] ?? Response(status: 404)

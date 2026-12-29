@@ -14,12 +14,26 @@ public final class ReaderStore {
   public private(set) var isRefreshing = false
   /// Feed logos as PNG data, by feed id. Feeds without one are absent.
   public private(set) var icons: [Int64: Data] = [:]
+  /// The NewRSS server whose Read Later holds the starred articles; empty
+  /// when none is set.
+  public private(set) var server = ""
+  /// Why Read Later could not be read the last time.
+  public private(set) var syncError: String?
   /// Set when an action fails; the UI shows and clears it.
   public var errorMessage: String?
 
   private let database: Database
   private let fetcher: FeedFetcher
   private var isLoadingIcons = false
+  /// The server's ids of the saved articles, by their address.
+  private var saved: [String: Int64] = [:]
+  /// Addresses the server is fetching into its Read Later right now.
+  private var saving: Set<String> = []
+  private var sync: Task<Void, Never>?
+  private var syncWanted = false
+  /// How often a save is looked at, and how many times before giving up.
+  var pollInterval = Duration.seconds(2)
+  private static let patience = 150
 
   public init(databasePath: String, fetcher: FeedFetcher = FeedFetcher()) throws {
     database = try Database(path: databasePath)
@@ -27,6 +41,8 @@ public final class ReaderStore {
     feeds = try database.feeds()
     entries = try database.entries(scope: scope, unreadOnly: unreadOnly)
     icons = try database.icons()
+    server = try database.setting("server")
+    saved = try database.saved()
   }
 
   public static func defaultDatabasePath() throws -> String {
@@ -56,6 +72,7 @@ public final class ReaderStore {
   public var scopeTitle: String {
     switch scope {
     case .all: "全部"
+    case .starred: "收藏"
     case .folder(let name): name
     case .feed(let id): feeds.first { $0.id == id }?.title ?? ""
     }
@@ -79,7 +96,9 @@ public final class ReaderStore {
   }
 
   public func setRead(_ entryID: Int64, _ read: Bool) {
-    guard let index = entries.firstIndex(where: { $0.id == entryID }), entries[index].isRead != read else { return }
+    guard let index = entries.firstIndex(where: { $0.id == entryID }), entries[index].isRead != read,
+      !entries[index].isSaved
+    else { return }
     attempt {
       try database.setRead(entryID: entryID, read: read)
       entries[index].isRead = read
@@ -93,6 +112,119 @@ public final class ReaderStore {
       for index in entries.indices { entries[index].isRead = true }
       feeds = try database.feeds()
     }
+  }
+
+  // MARK: Read Later
+
+  public var starredCount: Int { saved.count }
+
+  /// Whether the server's Read Later has the entry, or is fetching it.
+  public func isStarred(_ entry: Entry) -> Bool {
+    guard let address = Self.address(entry) else { return false }
+    return saved[address] != nil || saving.contains(address)
+  }
+
+  /// Sets the address of the NewRSS server, empty for none, and reads its
+  /// Read Later.
+  public func setServer(_ input: String) async throws {
+    var address = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    while address.hasSuffix("/") { address.removeLast() }
+    if !address.isEmpty {
+      if !address.contains("://") { address = "http://" + address }
+      guard FeedFetcher.isWeb(address), !address.contains(" ") else { throw ReaderError.invalidURL }
+    }
+    if address != server {
+      try database.setSetting("server", address)
+      // Another server has another list.
+      try database.replaceSaved([])
+      server = address
+      saved = [:]
+      if scope == .starred { reloadEntries() }
+    }
+    syncError = nil
+    await syncSaved()
+  }
+
+  /// Takes over the server's Read Later. A request that arrives while one
+  /// runs makes it run once more.
+  public func syncSaved() async {
+    syncWanted = true
+    if sync == nil {
+      sync = Task {
+        while syncWanted {
+          syncWanted = false
+          await readSaved()
+        }
+        sync = nil
+      }
+    }
+    await sync?.value
+  }
+
+  private func readSaved() async {
+    let server = server
+    guard !server.isEmpty else { return }
+    do {
+      let items = try await fetcher.readLater(server: server)
+      guard server == self.server else { return }
+      try database.replaceSaved(items)
+      saved = try database.saved()
+      syncError = nil
+    } catch {
+      guard server == self.server else { return }
+      syncError = "读不到 Read Later：\(error.localizedDescription)"
+    }
+    if scope == .starred { reloadEntries() }
+  }
+
+  /// Saves an entry to the server's Read Later. The server fetches the
+  /// article itself, which takes a while: until then the entry counts as
+  /// starred.
+  public func star(_ entry: Entry) async {
+    guard !server.isEmpty else { return fail(ReaderError.noServer) }
+    guard entry.videoID == nil, let address = Self.address(entry) else { return fail(ReaderError.invalidURL) }
+    guard saved[address] == nil, !saving.contains(address) else { return }
+    let server = server
+    saving.insert(address)
+    var failure: String?
+    do {
+      let job = try await fetcher.save(address, server: server)
+      for _ in 0..<Self.patience {
+        try await Task.sleep(for: pollInterval)
+        if let outcome = try await fetcher.outcome(ofJob: job, server: server) {
+          failure = outcome.isEmpty ? nil : outcome
+          break
+        }
+      }
+    } catch {
+      failure = error.localizedDescription
+    }
+    await syncSaved()
+    saving.remove(address)
+    if let failure { errorMessage = "收藏失败：\(failure)" }
+  }
+
+  /// Deletes an entry from the server's Read Later, for every device.
+  public func unstar(_ entry: Entry) async {
+    guard !server.isEmpty else { return fail(ReaderError.noServer) }
+    guard let address = Self.address(entry), let id = saved[address] else {
+      if isStarred(entry) { fail(ReaderError.stillSaving) }
+      return
+    }
+    do {
+      try await fetcher.forget(id, server: server)
+      try database.forgetSaved(id: id)
+      saved[address] = nil
+      if scope == .starred { reloadEntries() }
+    } catch {
+      fail(error)
+    }
+  }
+
+  /// The address an entry is saved under: its page without the fragment.
+  private static func address(_ entry: Entry) -> String? {
+    guard let url = entry.url, FeedFetcher.isWeb(url) else { return nil }
+    return String(url.prefix { $0 != "#" })
   }
 
   // MARK: Subscriptions
@@ -185,7 +317,9 @@ public final class ReaderStore {
   // MARK: Refresh
 
   public func refreshAll() async {
+    async let saved: Void = syncSaved()
     await refresh(feedID: nil)
+    await saved
   }
 
   public func refresh(_ feed: Feed) async {
@@ -301,7 +435,11 @@ public final class ReaderStore {
     do {
       try work()
     } catch {
-      errorMessage = error.localizedDescription
+      fail(error)
     }
+  }
+
+  private func fail(_ error: any Error) {
+    errorMessage = error.localizedDescription
   }
 }

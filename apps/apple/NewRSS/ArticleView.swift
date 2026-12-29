@@ -27,8 +27,21 @@ struct ArticleView: View {
       // On the Mac the browser covers this view and brings its own buttons.
       if presentation.browser == nil {
         ToolbarItemGroup {
-          Button(entry.isRead ? "标为未读" : "标为已读", systemImage: entry.isRead ? "circle" : "circle.fill") {
-            store.setRead(entry.id, !entry.isRead)
+          if !entry.isSaved {
+            Button(entry.isRead ? "标为未读" : "标为已读", systemImage: entry.isRead ? "circle" : "circle.fill") {
+              store.setRead(entry.id, !entry.isRead)
+            }
+          }
+          // Read Later keeps articles; it cannot hold a video.
+          if entry.videoID == nil, entry.webURL != nil {
+            Button(
+              store.isStarred(entry) ? "取消收藏" : "收藏", systemImage: store.isStarred(entry) ? "star.fill" : "star"
+            ) {
+              presentation.toggleStar(entry, in: store)
+            }
+            #if os(macOS)
+              .keyboardShortcut("d")
+            #endif
           }
           if let link = entry.webURL {
             ShareLink(item: link)
