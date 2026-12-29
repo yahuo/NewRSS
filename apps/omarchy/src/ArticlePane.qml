@@ -209,6 +209,7 @@ Item {
       source: "VideoPlayer.qml"
       onLoaded: {
         item.reader = root.reader
+        item.linkActivated.connect(root.linkActivated)
         item.video = root.article.video_id
       }
     }
@@ -223,10 +224,10 @@ Item {
 
       WheelHandler {
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-        // As far as the page itself goes: a touchpad by its own distance, a wheel by lines.
+        // As far as the page itself goes: a wheel by lines, a touchpad by its own distance.
         onWheel: function(event) {
-          var touched = event.phase !== Qt.NoScrollPhase && event.pixelDelta.y !== 0
-          root.scrollBy(touched ? -event.pixelDelta.y : -event.angleDelta.y / 120 * Qt.styleHints.wheelScrollLines * 24)
+          var wheel = event.phase === Qt.NoScrollPhase
+          root.scrollBy(wheel ? -event.angleDelta.y / 120 * Qt.styleHints.wheelScrollLines * 24 : -event.pixelDelta.y)
         }
       }
     }
