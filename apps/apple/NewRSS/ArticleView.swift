@@ -12,7 +12,7 @@ struct ArticleView: View {
   private static let appOrigin = URL(string: "https://app.newrss.reader/")
 
   var body: some View {
-    WebView(entryID: entry.id, baseURL: entry.videoID == nil ? link : Self.appOrigin) {
+    WebView(entryID: entry.id, baseURL: entry.videoID == nil ? entry.webURL : Self.appOrigin) {
       ArticleHTML.page(
         entry: entry, contentHTML: store.contentHTML(for: entry),
         dateText: entry.publishedAt.formatted(date: .abbreviated, time: .shortened))
@@ -26,16 +26,12 @@ struct ArticleView: View {
         Button(entry.isRead ? "标为未读" : "标为已读", systemImage: entry.isRead ? "circle" : "circle.fill") {
           store.setRead(entry.id, !entry.isRead)
         }
-        if let link {
+        if let link = entry.webURL {
           ShareLink(item: link)
           Button("在浏览器中打开", systemImage: "safari") { openURL(link) }
         }
       }
     }
-  }
-
-  private var link: URL? {
-    entry.url.flatMap(URL.init(string:))
   }
 }
 
@@ -73,6 +69,7 @@ private struct WebView: PlatformViewRepresentable {
   private func update(_ view: WKWebView, _ context: Context) {
     guard context.coordinator.loadedID != entryID else { return }
     context.coordinator.loadedID = entryID
+    context.coordinator.pendingLoads += 1
     view.loadHTMLString(page(), baseURL: baseURL)
   }
 
@@ -86,17 +83,28 @@ private struct WebView: PlatformViewRepresentable {
 
   final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
     var loadedID: Int64?
+    /// Loads the app started that the policy below has not let through yet.
+    var pendingLoads = 0
 
-    /// Links leave the app; only the article itself and embedded players load here.
+    /// The main frame only ever shows the page the app loaded: links leave the
+    /// app and anything else the feed's markup tries (a refresh, a form) is
+    /// refused. Embedded players navigate inside their own frames.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-      guard action.navigationType == .linkActivated, action.targetFrame?.isMainFrame != false,
-        let url = action.request.url
-      else { return .allow }
-      open(url)
-      return .cancel
+      guard let frame = action.targetFrame else {
+        if let url = action.request.url { open(url) }
+        return .cancel
+      }
+      guard frame.isMainFrame else { return .allow }
+      if action.navigationType == .linkActivated {
+        if let url = action.request.url { open(url) }
+        return .cancel
+      }
+      guard pendingLoads > 0 else { return .cancel }
+      pendingLoads -= 1
+      return .allow
     }
 
-    /// `target="_blank"` links and the player's "watch on YouTube" button.
+    /// Windows a player opens from script, such as "watch on YouTube".
     func webView(
       _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
       windowFeatures: WKWindowFeatures

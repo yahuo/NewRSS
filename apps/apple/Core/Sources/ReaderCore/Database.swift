@@ -6,6 +6,12 @@ struct DatabaseError: LocalizedError {
   var errorDescription: String? { message }
 }
 
+struct FeedSite: Sendable {
+  let id: Int64
+  let url: String
+  let siteURL: String?
+}
+
 struct FeedFetchState: Sendable {
   let id: Int64
   let url: String
@@ -40,7 +46,8 @@ final class Database {
         last_modified TEXT,
         last_error TEXT,
         last_fetched_at REAL,
-        created_at REAL NOT NULL
+        created_at REAL NOT NULL,
+        icon BLOB
       );
       CREATE TABLE IF NOT EXISTS entries (
         id INTEGER PRIMARY KEY,
@@ -61,6 +68,10 @@ final class Database {
       CREATE INDEX IF NOT EXISTS entries_published ON entries(published_at DESC);
       CREATE INDEX IF NOT EXISTS entries_feed_read ON entries(feed_id, read);
       """)
+    // Databases created before feeds had icons.
+    if try query("SELECT 1 FROM pragma_table_info('feeds') WHERE name = 'icon'", [], { _ in 1 }).isEmpty {
+      try execute("ALTER TABLE feeds ADD COLUMN icon BLOB")
+    }
   }
 
   deinit {
@@ -131,6 +142,27 @@ final class Database {
 
   func deleteFeed(id: Int64) throws {
     try run("DELETE FROM feeds WHERE id = ?", [id])
+  }
+
+  // MARK: Icons
+
+  /// `icon` is NULL until it was looked up, then the PNG or an empty blob for
+  /// a site that has none.
+  func icons() throws -> [Int64: Data] {
+    let rows = try query("SELECT id, icon FROM feeds WHERE length(icon) > 0") { ($0.int(0), $0.data(1) ?? Data()) }
+    return Dictionary(uniqueKeysWithValues: rows)
+  }
+
+  /// Feeds that were fetched at least once (so their site is known) and whose
+  /// icon was not looked up yet.
+  func feedsWithoutIcon() throws -> [FeedSite] {
+    try query("SELECT id, url, site_url FROM feeds WHERE icon IS NULL AND last_fetched_at IS NOT NULL") { row in
+      FeedSite(id: row.int(0), url: row.string(1) ?? "", siteURL: row.string(2))
+    }
+  }
+
+  func setIcon(feedID: Int64, _ icon: Data) throws {
+    try run("UPDATE feeds SET icon = ? WHERE id = ?", [icon, feedID])
   }
 
   // MARK: Entries
@@ -217,6 +249,11 @@ final class Database {
     func string(_ index: Int32) -> String? {
       sqlite3_column_text(statement, index).map { String(cString: $0) }
     }
+    func data(_ index: Int32) -> Data? {
+      sqlite3_column_blob(statement, index).map {
+        Data(bytes: $0, count: Int(sqlite3_column_bytes(statement, index)))
+      }
+    }
   }
 
   private func execute(_ sql: String) throws {
@@ -241,6 +278,10 @@ final class Database {
       case let value as Int64: sqlite3_bind_int64(statement, index, value)
       case let value as Int: sqlite3_bind_int64(statement, index, Int64(value))
       case let value as Double: sqlite3_bind_double(statement, index, value)
+      // An empty blob is bound by size: a nil pointer would store NULL.
+      case let value as Data where value.isEmpty: sqlite3_bind_zeroblob(statement, index, 0)
+      case let value as Data:
+        _ = value.withUnsafeBytes { sqlite3_bind_blob(statement, index, $0.baseAddress, Int32($0.count), Self.transient) }
       default: sqlite3_bind_null(statement, index)
       }
     }

@@ -9,6 +9,8 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
     var status = 200
     var headers: [String: String] = [:]
     var body = ""
+    /// Used instead of `body` for binary answers.
+    var data: Data?
   }
 
   private static let lock = NSLock()
@@ -41,7 +43,7 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
     }
     let http = HTTPURLResponse(url: url, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: response.headers)!
     client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
-    client?.urlProtocol(self, didLoad: Data(response.body.utf8))
+    client?.urlProtocol(self, didLoad: response.data ?? Data(response.body.utf8))
     client?.urlProtocolDidFinishLoading(self)
   }
 }

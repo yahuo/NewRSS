@@ -65,6 +65,33 @@ public struct FeedFetcher: Sendable {
     return Self.fetched(target, try FeedParser.parse(data), http)
   }
 
+  /// The feed's logo as a small PNG: the channel picture for YouTube, otherwise
+  /// the icon of the site the feed belongs to. Returns nil when there is none
+  /// and throws when the site could not be reached, so it can be tried again.
+  public func icon(feedURL: String, siteURL: String?) async throws -> Data? {
+    guard let page = SiteIcon.page(feedURL: feedURL, siteURL: siteURL) else { return nil }
+    var unreachable: URLError?
+    // A site that refuses its front page to feed readers may still serve /favicon.ico.
+    var html = ""
+    var base = page
+    do {
+      let (data, response) = try await get(page)
+      html = String(decoding: data, as: UTF8.self)
+      base = response.url ?? page
+    } catch let error as URLError {
+      unreachable = error
+    } catch {}
+    for url in SiteIcon.candidates(html: html, page: base) {
+      do {
+        if let icon = SiteIcon.thumbnail(try await get(url).0) { return icon }
+      } catch let error as URLError {
+        unreachable = error
+      } catch {}
+    }
+    if let unreachable { throw unreachable }
+    return nil
+  }
+
   static func normalize(_ input: String) throws -> URL {
     var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
     if text.hasPrefix("@") {
