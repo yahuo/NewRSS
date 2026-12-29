@@ -22,8 +22,8 @@ private struct Server {
   func page(_ offset: Int) -> String { "\(address)/api/read-later/items?limit=100&offset=\(offset)" }
 
   /// Lists `items`, newest first as the server does, `size` at a time, and
-  /// carries the first `cap` of them in the feed.
-  func hold(_ items: [Item], cap: Int = 50, size: Int = 100) {
+  /// carries the first `cap` of them in the feed called `name`.
+  func hold(_ items: [Item], cap: Int = 50, size: Int = 100, name: String = "read later") {
     for offset in stride(from: 0, through: items.count, by: size) {
       let rows = items.dropFirst(offset).prefix(size).map { item -> [String: Any] in
         [
@@ -38,7 +38,7 @@ private struct Server {
       "\(address)/api/feeds",
       .init(
         body: """
-          {"ok": true, "feeds": [{"name": "plain", "isManaged": false}, {"name": "read later", "isManaged": true}]}
+          {"ok": true, "feeds": [{"name": "plain", "isManaged": false}, {"name": "\(name)", "isManaged": true}]}
           """))
     let entries = items.prefix(cap).map { item in
       """
@@ -50,12 +50,18 @@ private struct Server {
       """
     }
     StubProtocol.set(
-      "\(address)/feeds/read%20later.xml",
+      feed(name),
       .init(
+        // Like the real one, it changes with every item, also those the feed does not carry.
+        headers: ["ETag": "\"\(items.map { String($0.id) }.joined(separator: "-"))\""],
         body: """
           <rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>
           <title>Read Later</title><link>\(address)/</link>\(entries.joined())</channel></rss>
           """))
+  }
+
+  func feed(_ name: String = "read later") -> String {
+    "\(address)/feeds/\(name.replacingOccurrences(of: " ", with: "%20")).xml"
   }
 
   func answer(job: String, _ status: String, error: String? = nil) {
@@ -236,6 +242,7 @@ private struct Server {
     #expect(store.starredCount == 1)
 
     // What was read before stays.
+    server.hold([.init(id: 2, url: "https://example.com/second"), .init(id: 1, url: "https://example.com/first")])
     StubProtocol.set(server.page(0), .init(status: 502))
     await store.refreshAll()
     #expect(store.syncError == "读不到 Read Later：服务器返回 502")
@@ -249,6 +256,55 @@ private struct Server {
     await store.syncSaved()
     #expect(store.syncError == nil)
     #expect(store.starredCount == 0)
+  }
+
+  @Test func readOnlyWhenItChanged() async throws {
+    let server = Server(address: "http://etag.test:8787")
+    let one = Server.Item(id: 1, url: "https://example.com/first")
+    let two = Server.Item(id: 2, url: "https://example.com/elsewhere")
+    server.hold([one])
+    let store = try await store(server)
+    try await store.setServer(server.address)
+    func counts() -> [Int] {
+      [server.feed(), server.page(0), "\(server.address)/api/feeds"].map { StubProtocol.requests(to: $0).count }
+    }
+    #expect(counts() == [1, 1, 1])
+    await store.syncSaved()
+    #expect(counts() == [2, 1, 1])
+    #expect(store.starredCount == 1)
+
+    // A list that could not be read is asked for again.
+    server.hold([two, one])
+    StubProtocol.set(server.page(0), .init(status: 502))
+    await store.syncSaved()
+    #expect(store.syncError != nil)
+    server.hold([two, one])
+    await store.syncSaved()
+    #expect(store.starredCount == 2)
+    #expect(counts() == [4, 3, 1])
+
+    // An unchanged feed also ends an error.
+    StubProtocol.set(server.feed(), .init(status: 502))
+    await store.syncSaved()
+    #expect(store.syncError != nil)
+    server.hold([two, one])
+    await store.syncSaved()
+    #expect(store.syncError == nil)
+    #expect(counts() == [6, 3, 1])
+
+    // The feed was given another name.
+    StubProtocol.set(server.feed(), .init(status: 404))
+    server.hold([two, one], name: "later")
+    await store.syncSaved()
+    #expect(counts() == [7, 4, 2])
+    await store.syncSaved()
+    #expect(counts() == [7, 4, 2])
+    #expect(StubProtocol.requests(to: server.feed("later")).count == 2)
+
+    // The same server set anew after none has to be read in full.
+    try await store.setServer("")
+    try await store.setServer(server.address)
+    #expect(store.starredCount == 2)
   }
 
   @Test func serverAddress() async throws {

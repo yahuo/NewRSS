@@ -15,12 +15,47 @@ struct SavedItem: Sendable {
   var publishedAt: Date
 }
 
+/// What a server's Read Later held when it was read.
+struct SavedList: Sendable {
+  var items: [SavedItem]
+  /// The address of its feed, and the ETag that came with it; empty for none.
+  var feed: String
+  var etag: String
+}
+
 /// The Read Later of a NewRSS server. The starred articles live there, so
 /// every device sees the same list.
 extension FeedFetcher {
-  /// What the server's Read Later holds. Its list names every item; their
-  /// text is in its feed, which carries only the newest ones.
-  func readLater(server: String) async throws -> [SavedItem] {
+  /// What the server's Read Later holds, or nil when its feed did not change
+  /// since `etag`. The list names every item; their text is in the feed, which
+  /// carries only the newest ones. The feed is read first: what is saved in
+  /// between changes its ETag and is seen the next time.
+  func readLater(server: String, feed known: String, etag: String) async throws -> SavedList? {
+    var address = known
+    var fetched: FetchedFeed?
+    if !known.isEmpty {
+      do {
+        fetched = try await refresh(url: known, etag: etag.isEmpty ? nil : etag, lastModified: nil)
+        if fetched == nil { return nil }
+      } catch ReaderError.http(404) {
+        // The feed goes by another name now.
+      }
+    }
+    if fetched == nil {
+      address = ""
+      let feeds: FeedList = try await call("GET", "\(server)/api/feeds")
+      if let name = feeds.feeds.first(where: { $0.isManaged == true })?.name,
+        let path = name.addingPercentEncoding(withAllowedCharacters: Self.unreserved)
+      {
+        address = "\(server)/feeds/\(path).xml"
+        fetched = try await refresh(url: address, etag: nil, lastModified: nil)
+      }
+    }
+    var texts: [String: ParsedItem] = [:]
+    for item in fetched?.feed.items ?? [] {
+      if let url = item.url, texts[url] == nil { texts[url] = item }
+    }
+
     var listed: [Listing.Item] = []
     while true {
       let page: Listing = try await call("GET", "\(server)/api/read-later/items?limit=100&offset=\(listed.count)")
@@ -28,18 +63,7 @@ extension FeedFetcher {
       if page.items.isEmpty || listed.count >= page.total { break }
     }
 
-    var texts: [String: ParsedItem] = [:]
-    let feeds: FeedList = try await call("GET", "\(server)/api/feeds")
-    if let name = feeds.feeds.first(where: { $0.isManaged == true })?.name,
-      let path = name.addingPercentEncoding(withAllowedCharacters: Self.unreserved),
-      let feed = try await refresh(url: "\(server)/feeds/\(path).xml", etag: nil, lastModified: nil)?.feed
-    {
-      for item in feed.items {
-        if let url = item.url, texts[url] == nil { texts[url] = item }
-      }
-    }
-
-    return listed.compactMap { item in
+    let items = listed.compactMap { item -> SavedItem? in
       guard item.id > 0, let url = item.sourceUrl, Self.isWeb(url) else { return nil }
       let text = texts[url]
       let title = [item.title, text?.title].compactMap { $0 }.first { !$0.isEmpty }
@@ -51,6 +75,7 @@ extension FeedFetcher {
         summary: text?.summary ?? "", contentHTML: text.map(\.contentHTML).flatMap { $0.isEmpty ? nil : $0 } ?? link,
         imageURL: text?.imageURL, publishedAt: date.flatMap(FeedParser.date(from:)) ?? Date())
     }
+    return SavedList(items: items, feed: address, etag: fetched?.etag ?? "")
   }
 
   /// Asks the server to fetch an article into its Read Later and returns the

@@ -53,23 +53,30 @@ class Server:
         self.jobs = {}  # id -> the address a job fetches, and how often it was looked at
         self.failing = ""  # what every job fails with
         self.down = False
+        self.lists_down = False
+        self.feed_name = "read later"
+        self.asked = []  # the paths of the Read Later requests
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_):
                 pass
 
-            def answer(self, status, body, kind="application/json"):
+            def answer(self, status, body, kind="application/json", etag=None):
                 data = body if isinstance(body, bytes) else json.dumps(body).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", kind)
                 self.send_header("Content-Length", str(len(data)))
+                if etag:
+                    self.send_header("ETag", etag)
                 self.end_headers()
                 self.wfile.write(data)
 
             def do_GET(self):
                 path, _, query = self.path.partition("?")
                 path = unquote(path)
+                if path.startswith(("/api/", "/feeds/")):
+                    owner.asked.append(path)
                 if path == "/feed.xml":
                     self.answer(200, FEED.replace("SITE", owner.url).encode(), "application/rss+xml")
                 elif path == "/p.webp":
@@ -78,21 +85,27 @@ class Server:
                     self.answer(200, GIF, "image/gif")
                 elif path == "/p.txt":
                     self.answer(200, b"push graphic-context", "image/webp")
-                elif owner.down:
+                elif owner.down or (owner.lists_down and path == "/api/read-later/items"):
                     self.answer(503, {"ok": False})
                 elif path == "/api/read-later/items":
                     offset = int(parse_qs(query)["offset"][0])
                     items = owner.items[offset:offset + min(owner.page, int(parse_qs(query)["limit"][0]))]
                     self.answer(200, {"ok": True, "items": items, "total": len(owner.items)})
                 elif path == "/api/feeds":
-                    feeds = [{"name": "tech", "isManaged": False}, {"name": "read later", "isManaged": True}]
+                    feeds = [{"name": "tech", "isManaged": False}, {"name": owner.feed_name, "isManaged": True}]
                     self.answer(200, {"ok": True, "feeds": feeds})
-                elif path == "/feeds/read later.xml":
+                elif path == "/feeds/%s.xml" % owner.feed_name:
                     items = "".join(
                         READ_LATER_ITEM % dict(item, sourceUrl=escape(item["sourceUrl"])) for item in owner.items[:owner.cap]
                     )
                     feed = READ_LATER.replace("ITEMS", items).replace("SITE", owner.url)
-                    self.answer(200, feed.encode(), "application/rss+xml")
+                    # Like the real one, it changes with every item, also those the feed does not carry.
+                    etag = '"%s"' % "-".join(str(item["id"]) for item in owner.items)
+                    if self.headers["If-None-Match"] == etag:
+                        self.send_response(304)
+                        self.end_headers()
+                    else:
+                        self.answer(200, feed.encode(), "application/rss+xml", etag)
                 elif path.startswith("/api/read-later/jobs/") and path[21:] in owner.jobs:
                     job = owner.jobs[path[21:]]
                     job["looks"] += 1
@@ -364,6 +377,43 @@ class ReaderTests(unittest.TestCase):
         self.server.down = False
         self.sync()
         self.assertEqual(self.ask("state")["sync_error"], "")
+
+    def test_read_later_is_read_only_when_it_changed(self):
+        feed, listing = "/feeds/read later.xml", "/api/read-later/items"
+        self.server.save("https://example.com/elsewhere")
+        self.connect()
+
+        def asked():
+            self.server.asked.clear()
+            self.sync()
+            return self.server.asked
+
+        self.assertEqual(asked(), [feed])
+        self.assertEqual(self.ask("state")["starred"], 1)
+        # A list that could not be read is asked for again.
+        self.server.save("https://example.com/1")
+        self.server.lists_down = True
+        self.assertEqual(asked(), [feed, listing])
+        self.assertIn("读不到 Read Later", self.ask("state")["sync_error"])
+        self.server.lists_down = False
+        self.assertEqual(asked(), [feed, listing])
+        self.assertEqual((self.ask("state")["starred"], self.ask("state")["sync_error"]), (2, ""))
+        self.assertEqual(asked(), [feed])
+        # An unchanged feed also ends an error.
+        self.server.down = True
+        self.sync()
+        self.server.down = False
+        self.assertEqual(asked(), [feed])
+        self.assertEqual(self.ask("state")["sync_error"], "")
+        # The feed was given another name.
+        self.server.feed_name = "later"
+        self.assertEqual(asked(), [feed, "/api/feeds", "/feeds/later.xml", listing])
+        self.assertEqual(asked(), ["/feeds/later.xml"])
+        # The same server set anew after none has to be read in full.
+        self.ask("server", url="")
+        self.settle()
+        self.connect()
+        self.assertEqual(self.ask("state")["starred"], 2)
 
     def test_server_address(self):
         self.assertEqual(self.ask("server", url="ftp://example.com")["error"], "地址无效")
