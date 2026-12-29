@@ -400,6 +400,39 @@ ARTICLE_COOKIE_HEADER="NYT-S=...; nyt-a=..."
 - `BACKUP_OUTPUT_DIR` / `BACKUP_RETENTION_COUNT`
   在线备份输出目录和保留代数，默认 `data/backups` / `7`
 
+## 阅读器应用
+
+`apps/` 下是配套的原生阅读器，只做两件事：读 RSS/Atom 和订阅 YouTube 频道。订阅和已读状态存在各设备本机的 SQLite 里，不依赖本服务；在设置里填上本服务的地址后，「收藏」就是这台服务器的 Read Later，所有设备看到的是同一份。
+
+- 添加订阅：RSS/Atom 地址、网站地址（自动发现）、YouTube 频道地址 / `@handle` / 播放列表，或一个 OPML 地址（订阅其中全部源）
+- 文件夹、OPML 导入导出、未读/全部、全部标为已读、手动与定时刷新、站点图标
+- 中文用霞鹜文楷，英文用 JetBrains Mono；字体由 `apps/fonts/fetch.sh` 下载（约 53 MB），不入库
+- 收藏：在设置里填 NewRSS 服务器地址（例如 `192.168.1.10:8787`）。收藏一篇文章就是把它的原文地址存进 Read Later，取消收藏会把它从 Read Later 里永久删除；视频不能收藏
+
+### iOS / macOS
+
+SwiftUI 多平台工程，iOS 17 / macOS 14 起，没有第三方依赖。
+
+```bash
+sh apps/fonts/fetch.sh apps/apple/NewRSS/Fonts
+open apps/apple/NewRSS.xcodeproj   # scheme NewRSS，选 My Mac 或一台 iPhone
+cd apps/apple/Core && swift test
+```
+
+文章里的链接在内置浏览器里打开。
+
+### Omarchy
+
+Omarchy 4 的 shell 插件（Quickshell），跟随系统主题。需要 `python3` 和 `curl`；装了 ImageMagick 时能显示 WebP/AVIF 图片。
+
+```bash
+sh apps/omarchy/install.sh
+omarchy-shell shell summon newrss.reader ""   # 或从应用启动器打开 NewRSS
+cd apps/omarchy && python3 -m unittest discover -s tests
+```
+
+网页和视频在 Omarchy 的 web app 窗口里打开；快捷键列在面板的设置页里。
+
 ## 本地验证
 
 ```bash
@@ -770,6 +803,31 @@ ARTICLE_COOKIE_HEADER="NYT-S=...; nyt-a=..."
   Optional raw `Cookie` header for a single article domain
 - `BACKUP_OUTPUT_DIR` / `BACKUP_RETENTION_COUNT`
   Online backup directory and generations, defaults `data/backups` / `7`
+
+## Reader Apps
+
+`apps/` holds native companion readers that do two things only: read RSS/Atom feeds and follow YouTube channels. Subscriptions and read state live in a local SQLite file on each device and do not depend on this service. Once the address of this service is entered in Settings, the reader's starred list is the server's Read Later, shared by every device.
+
+- Subscribe by RSS/Atom address, site address (autodiscovery), YouTube channel address / `@handle` / playlist, or an OPML address (subscribes to every feed in it)
+- Folders, OPML import and export, unread/all, mark all read, manual and timed refresh, site icons
+- Chinese is set in LXGW WenKai and Latin text in JetBrains Mono; `apps/fonts/fetch.sh` downloads them (about 53 MB), they are not kept in the repository
+- Starring saves the article's original address to Read Later; removing the star deletes it from Read Later for good. Videos cannot be starred
+
+iOS / macOS (SwiftUI, iOS 17 / macOS 14 and later, no third-party dependencies):
+
+```bash
+sh apps/fonts/fetch.sh apps/apple/NewRSS/Fonts
+open apps/apple/NewRSS.xcodeproj   # scheme NewRSS
+cd apps/apple/Core && swift test
+```
+
+Omarchy (a shell plugin for Omarchy 4's Quickshell shell; needs `python3` and `curl`, and ImageMagick for WebP/AVIF pictures):
+
+```bash
+sh apps/omarchy/install.sh
+omarchy-shell shell summon newrss.reader ""
+cd apps/omarchy && python3 -m unittest discover -s tests
+```
 
 ## Local Verification
 
