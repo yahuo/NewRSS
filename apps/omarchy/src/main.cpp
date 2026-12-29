@@ -5,7 +5,6 @@
 #include <QLocalSocket>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
-#include <QQuickWindow>
 #include <QStandardPaths>
 
 #include "backend.h"
@@ -47,10 +46,7 @@ int main(int argc, char *argv[]) {
     QObject::connect(&instance, &QLocalServer::newConnection, &app, [&instance, &engine] {
         while (QLocalSocket *other = instance.nextPendingConnection())
             other->deleteLater();
-        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
-        window->show();
-        window->raise();
-        window->requestActivate();
+        QMetaObject::invokeMethod(engine.rootObjects().constFirst(), "bringForward");
     });
 
     return app.exec();
