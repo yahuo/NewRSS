@@ -349,9 +349,9 @@ Window {
         ask("rename_folder", { folder: row.value, name: name }, function() {
           if (scope.kind === "folder" && scope.value === row.value) scope = { kind: "folder", value: name }
           if (row.collapsed) {
-            saved.collapsed = JSON.stringify(collapsedFolders().map(function(folder) {
-              return folder === row.value ? name : folder
-            }))
+            saved.collapsed = JSON.stringify(collapsedFolders().filter(function(folder) {
+              return folder !== row.value && folder !== name
+            }).concat(name))
           }
           reload()
         })
