@@ -7,6 +7,10 @@ Item {
 
   property var article: null
   property var reader: null
+  // Whether a video's subtitles are translated, and whether the original
+  // line is shown above the Chinese one.
+  property bool subtitles: false
+  property bool bilingual: false
   // The entry whose video plays in place of its picture, until another article is shown.
   property int playingId: 0
   readonly property bool playing: article !== null && article.video && article.id === playingId
@@ -209,6 +213,10 @@ Item {
       source: "VideoPlayer.qml"
       onLoaded: {
         item.reader = root.reader
+        // Turning the translation on or off, or changing how it is shown,
+        // loads a playing video again.
+        item.subtitles = Qt.binding(function() { return root.subtitles })
+        item.bilingual = Qt.binding(function() { return root.bilingual })
         item.linkActivated.connect(root.linkActivated)
         item.video = root.article.video_id
       }

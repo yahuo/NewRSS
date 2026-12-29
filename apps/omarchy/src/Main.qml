@@ -61,6 +61,10 @@ Window {
     property string server: ""
     property string syncError: ""
     property bool refreshing: false
+    // The service that translates subtitles; none without a base_url.
+    property var ai: ({ base_url: "", api_key: "", model: "" })
+    // Whether subtitles show the original line above the Chinese one.
+    property bool bilingual: false
 
     // What is shown.
     property var rows: []
@@ -84,6 +88,15 @@ Window {
     property var prompt: null           // { title, field, done }
     property bool settingsOpen: false
     property int settingsSection: 0
+    // How the last try of the translating service went.
+    property string aiStatus: ""
+    property bool aiFailed: false
+    property int aiTry: 0
+    // The models the service typed into the settings offers, the address and
+    // key they were asked with, and the one the keys are on.
+    property var aiModels: []
+    property string aiModelsOf: ""
+    property int aiPick: -1
     readonly property bool modal: prompt !== null || settingsOpen
 
     // Three columns, or two with the subscriptions put away.
@@ -109,6 +122,7 @@ Window {
     property var waiting: ({})
 
     signal pictureReady(string url, string file)
+    signal subtitlesTranslated(int request, var translations, string error)
 
     anchors.fill: parent
     focus: true
@@ -189,6 +203,18 @@ Window {
       }, function() {})
     }
 
+    // Sentences of a video's subtitles, for its player: answered by
+    // subtitlesTranslated with the number returned here.
+    function translateSubtitles(items) {
+      var request = lastRequest + 1
+      ask("translate", { items: items }, function(reply) {
+        subtitlesTranslated(request, reply.translations, "")
+      }, function(error) {
+        subtitlesTranslated(request, ({}), error)
+      })
+      return request
+    }
+
     // MARK: Subscriptions
 
     function reload() {
@@ -203,6 +229,8 @@ Window {
         syncError = error
         starredCount = reply.starred
         server = reply.server || ""
+        ai = reply.ai
+        bilingual = reply.bilingual
         showFeeds(reply.feeds)
       })
     }
@@ -550,6 +578,13 @@ Window {
       settingsOpen = true
       settingsSection = 0
       serverField.text = server
+      aiAddress.text = ai.base_url
+      aiKey.text = ai.api_key
+      aiModel.text = ai.model
+      aiModels = []
+      aiModelsOf = ""
+      aiStatus = ""
+      aiFailed = false
       if (edit) editSection()
     }
 
@@ -567,7 +602,7 @@ Window {
       var field = pages.children[settingsSection].field
       if (!field) return
       field.forceActiveFocus()
-      field.selectAll()
+      if (field.selectAll) field.selectAll()
     }
 
     // The list of sections has the keys until a section is being typed in.
@@ -595,6 +630,58 @@ Window {
         if (pageScope.activeFocus) root.forceActiveFocus()
         say(reply.url ? "已保存，正在读取 Read Later…" : "已清除服务器地址")
       })
+    }
+
+    // Saves the service that translates subtitles and tries it with one
+    // sentence. A service that fails now is kept all the same.
+    function saveAI() {
+      aiTry += 1
+      var attempt = aiTry
+      aiFailed = false
+      aiStatus = ""
+      ask("ai", { base_url: aiAddress.text, api_key: aiKey.text, model: aiModel.text }, function(reply) {
+        ai = reply.ai
+        aiAddress.text = ai.base_url
+        aiKey.text = ai.api_key
+        aiModel.text = ai.model
+        if (pageScope.activeFocus) root.forceActiveFocus()
+        if (!ai.base_url) return
+        aiStatus = "正在试译…"
+        ask("translate", { items: [{ id: "s1", text: "Hello." }] }, function() {
+          if (attempt === aiTry) aiStatus = "已保存，试译成功。"
+        }, function(error) {
+          if (attempt !== aiTry) return
+          aiFailed = true
+          aiStatus = "试译失败：" + error
+        })
+      }, function(error) {
+        aiFailed = true
+        aiStatus = error
+      })
+    }
+
+    // The names a model can be chosen from. Asked for when the keys reach the
+    // model's field, so the key never goes to an address half typed. A service
+    // that lists none leaves the name to be typed.
+    function loadModels() {
+      var of = aiAddress.text + "\n" + aiKey.text
+      if (of === aiModelsOf) return
+      aiModelsOf = of
+      aiModels = []
+      if (!aiAddress.text.trim()) return
+      ask("models", { base_url: aiAddress.text, api_key: aiKey.text }, function(reply) {
+        if (of === aiModelsOf) aiModels = reply.models
+      }, function() {})
+    }
+
+    function chooseModel(name) {
+      aiPick = -1
+      aiModel.text = name
+      saveAI()
+    }
+
+    function saveBilingual(value) {
+      ask("bilingual", { value: value }, function(reply) { bilingual = reply.bilingual })
     }
 
     // MARK: Keys and pointer
@@ -999,6 +1086,8 @@ Window {
           anchors.topMargin: root.headHeight
           article: root.article
           reader: root
+          subtitles: root.ai.base_url !== ""
+          bilingual: root.bilingual
           onLinkActivated: function(url) { root.ask("open", { url: url }) }
           onPlayRequested: root.play(root.shown)
         }
@@ -1178,6 +1267,186 @@ Window {
                   : "已连接，Read Later 里有 " + root.starredCount + " 篇。改动后按 Enter 保存。"
                 font.pixelSize: Sizes.bodySmall
                 color: root.server && root.syncError ? theme.urgent : root.dim
+              }
+            }
+
+            SettingsPage {
+              title: "AI 模型"
+              field: aiAddress
+
+              FontText {
+                value: "Base URL（OpenAI 兼容接口，如 https://api.example.com/v1）"
+                font.pixelSize: Sizes.subtitle
+              }
+
+              InputField {
+                id: aiAddress
+                width: parent.width
+                font.family: root.latin
+                font.pixelSize: Sizes.subtitle
+                KeyNavigation.tab: aiKey
+                KeyNavigation.down: aiKey
+                onAccepted: root.saveAI()
+              }
+
+              FontText {
+                value: "API Key（不需要时留空）"
+                font.pixelSize: Sizes.subtitle
+              }
+
+              InputField {
+                id: aiKey
+                width: parent.width
+                font.family: root.latin
+                font.pixelSize: Sizes.subtitle
+                echoMode: TextInput.Password
+                KeyNavigation.tab: aiModel
+                KeyNavigation.down: aiModel
+                KeyNavigation.up: aiAddress
+                onAccepted: root.saveAI()
+              }
+
+              FontText {
+                value: "模型名"
+                font.pixelSize: Sizes.subtitle
+              }
+
+              // The models to choose from lie over what is below the field.
+              Item {
+                z: 1
+                width: parent.width
+                height: aiModel.height
+
+                InputField {
+                  id: aiModel
+
+                  // What the service offers, narrowed to what is typed.
+                  readonly property var offered: {
+                    var typed = text.trim().toLowerCase()
+                    if (!typed || root.aiModels.indexOf(text.trim()) >= 0) return root.aiModels
+                    return root.aiModels.filter(function(name) { return name.toLowerCase().indexOf(typed) >= 0 })
+                  }
+
+                  width: parent.width
+                  font.family: root.latin
+                  font.pixelSize: Sizes.subtitle
+                  Keys.onUpPressed: if (root.aiPick < 0) aiKey.forceActiveFocus(); else root.aiPick -= 1
+                  Keys.onDownPressed: if (root.aiPick < offered.length - 1) root.aiPick += 1
+                  onActiveFocusChanged: if (activeFocus) root.loadModels()
+                  onOfferedChanged: root.aiPick = -1
+                  onAccepted: if (root.aiPick < 0) root.saveAI(); else root.chooseModel(offered[root.aiPick])
+                }
+
+                Rectangle {
+                  y: aiModel.height + 4
+                  width: parent.width
+                  height: modelList.height + 2
+                  visible: aiModel.activeFocus && aiModel.offered.length > 0
+                  radius: theme.radius
+                  color: theme.background
+                  border.width: 1
+                  border.color: Qt.alpha(theme.foreground, 0.25)
+
+                  ListView {
+                    id: modelList
+                    x: 1
+                    y: 1
+                    width: parent.width - 2
+                    height: Math.min(count, 5) * Sizes.row
+                    clip: true
+                    model: aiModel.offered
+                    currentIndex: root.aiPick
+
+                    delegate: RowSurface {
+                      id: offer
+                      required property int index
+                      required property string modelData
+
+                      width: modelList.width
+                      height: Sizes.row
+                      hasCursor: index === root.aiPick
+
+                      FontText {
+                        x: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        value: offer.modelData
+                        font.pixelSize: Sizes.subtitle
+                      }
+
+                      MouseArea {
+                        anchors.fill: parent
+                        onClicked: root.chooseModel(offer.modelData)
+                      }
+                    }
+                  }
+
+                  ScrollMark { view: modelList }
+                }
+              }
+
+              FontText {
+                width: parent.width
+                wrapMode: Text.Wrap
+                value: root.aiStatus ? root.aiStatus
+                  : !root.ai.base_url ? "填好后按 Enter 保存，看 YouTube 视频时自动显示中文字幕。模型可以从列出的里面选，按 ↓ 和 Enter。"
+                  : "看 YouTube 视频时自动显示中文字幕，用播放器的字幕按钮开关。改动后按 Enter 保存。"
+                font.pixelSize: Sizes.bodySmall
+                color: root.aiFailed ? theme.urgent : root.dim
+              }
+            }
+
+            SettingsPage {
+              title: "字幕"
+              field: subtitleStyle
+
+              FontText {
+                value: "字幕样式"
+                font.pixelSize: Sizes.subtitle
+              }
+
+              // Saved as it is chosen.
+              Row {
+                id: subtitleStyle
+                spacing: 6
+                Keys.onLeftPressed: root.saveBilingual(false)
+                Keys.onRightPressed: root.saveBilingual(true)
+                Keys.onSpacePressed: root.saveBilingual(!root.bilingual)
+
+                Repeater {
+                  model: ["仅中文", "中英双语"]
+
+                  RowSurface {
+                    id: style
+                    required property int index
+                    required property string modelData
+
+                    width: styleName.implicitWidth + 24
+                    height: Sizes.row
+                    current: (index === 1) === root.bilingual
+                    border.width: current && subtitleStyle.activeFocus ? 1 : 0
+                    border.color: theme.accent
+
+                    FontText {
+                      id: styleName
+                      anchors.centerIn: parent
+                      value: style.modelData
+                      font.pixelSize: Sizes.subtitle
+                    }
+
+                    MouseArea {
+                      anchors.fill: parent
+                      onClicked: root.saveBilingual(style.index === 1)
+                    }
+                  }
+                }
+              }
+
+              FontText {
+                width: parent.width
+                wrapMode: Text.Wrap
+                value: "翻译出来的视频字幕怎么显示，用 ← → 切换。选仅中文时，还没有译文的字幕先显示原文。"
+                font.pixelSize: Sizes.bodySmall
+                color: root.dim
               }
             }
 

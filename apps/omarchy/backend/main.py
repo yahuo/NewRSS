@@ -21,6 +21,7 @@ from urllib.parse import quote, urlsplit
 
 import article
 import net
+import translation
 from feedparse import escape, export_opml, parse_date, valid_video_id
 from store import Store
 
@@ -69,9 +70,14 @@ class Reader:
             icons = self.store.icons()
             starred = len(self.store.saved())
             server = self.store.setting("server")
+            ai = self._ai()
+            bilingual = self.store.setting("subtitles.bilingual") == "1"
         for feed in feeds:
             feed["icon"] = self._icon_file(icons.get(feed["id"]))
-        return {"feeds": feeds, "starred": starred, "server": server, "sync_error": self.sync_error}
+        return {
+            "feeds": feeds, "starred": starred, "server": server, "sync_error": self.sync_error, "ai": ai,
+            "bilingual": bilingual,
+        }
 
     def _icon_file(self, icon):
         """The window draws logos from files: the stored bytes, written out once."""
@@ -342,6 +348,50 @@ class Reader:
             )
         return saved, feed, (fetched["etag"] or "") if fetched else ""
 
+    # MARK: Subtitles
+
+    # A video's subtitles are translated by an OpenAI-compatible service, the
+    # one the user names in the settings.
+
+    def _ai(self):
+        return {name: self.store.setting("ai." + name.replace("_", "-")) for name in ("base_url", "api_key", "model")}
+
+    def cmd_ai(self, request):
+        """Sets the service that translates subtitles; an empty address for none."""
+        ai = {name: str(request.get(name) or "").strip() for name in ("base_url", "api_key", "model")}
+        ai["base_url"] = ai["base_url"].rstrip("/")
+        if ai["base_url"]:
+            if not net.is_web(ai["base_url"]) or " " in ai["base_url"]:
+                raise Failure("地址无效")
+            if not ai["model"]:
+                raise Failure("还没有填写模型名")
+        with self.lock:
+            for name, value in ai.items():
+                self.store.set_setting("ai." + name.replace("_", "-"), value)
+        return {"ai": ai}
+
+    def cmd_models(self, request):
+        """The models the service at an address offers, for the settings to
+        choose one from."""
+        base_url = str(request.get("base_url") or "").strip().rstrip("/")
+        return {"models": translation.models(base_url, str(request.get("api_key") or "").strip())}
+
+    def cmd_bilingual(self, request):
+        """Whether subtitles show the original line above the Chinese one."""
+        value = bool(request.get("value"))
+        with self.lock:
+            self.store.set_setting("subtitles.bilingual", "1" if value else "")
+        return {"bilingual": value}
+
+    def cmd_translate(self, request):
+        """Chinese for sentences of a video's subtitles, by their ids."""
+        with self.lock:
+            ai = self._ai()
+        if not ai["base_url"]:
+            raise Failure("还没有设置 AI 模型")
+        lines = [{"id": item["id"], "text": item["text"]} for item in request.get("items") or ()]
+        return {"translations": translation.translate(ai["base_url"], ai["api_key"], ai["model"], lines)}
+
     # MARK: Subscriptions
 
     def cmd_add(self, request):
@@ -514,8 +564,9 @@ def main():
             continue
         if not isinstance(request, dict):
             continue
-        # Subscribing, saving and converting a picture wait for the network; everything else answers at once.
-        if request.get("cmd") in ("add", "star", "picture"):
+        # Subscribing, saving, converting a picture, listing models and translating wait for the network;
+        # everything else answers at once.
+        if request.get("cmd") in ("add", "star", "picture", "models", "translate"):
             threading.Thread(target=reader.handle, args=(request,), daemon=True).start()
         else:
             reader.handle(request)
