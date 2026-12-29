@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "newrss.reader",
+  "name": "NewRSS Reader",
+  "version": "0.1.0",
+  "author": "NewRSS",
+  "description": "RSS and YouTube subscriptions. Summon with: omarchy-shell shell summon newrss.reader ''",
+  "kinds": [
+    "panel"
+  ],
+  "entryPoints": {
+    "panel": "ReaderPanel.qml"
+  }
+}
