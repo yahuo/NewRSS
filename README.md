@@ -423,7 +423,7 @@ cd apps/apple/Core && swift test
 
 ### Omarchy
 
-Omarchy 4 的 shell 插件（Quickshell），跟随系统主题。装了 ImageMagick 时能显示 WebP/AVIF 图片。
+Omarchy 4 上的独立应用（Qt 6 / QML 窗口加 Python 后端），跟随系统主题，在 dock 里有自己的图标。装了 ImageMagick 时能显示 WebP/AVIF 图片。
 
 从 pacman 仓库 r12a 安装 `newrss-reader`（包未签名，自带霞鹜文楷）。在 `/etc/pacman.conf` 末尾加入：
 
@@ -433,29 +433,44 @@ SigLevel = Optional TrustAll
 Server = https://github.com/ssdev-labs/homebrew-tap/releases/download/pacman
 ```
 
-装包后以桌面用户（不要 sudo）把包里的插件接入 shell，只需一次。之后用 `omarchy update` 更新，它结束时会重启 shell 载入新版本；只用 pacman 升级时要自己执行 `omarchy-restart-shell`：
-
 ```bash
 omarchy update
 omarchy pkg add newrss-reader
-ln -sfn /usr/share/newrss-reader/plugin ~/.config/omarchy/plugins/newrss.reader
-OMARCHY_SHELL_IPC_TIMEOUT=30s omarchy-shell shell rescanPlugins && omarchy plugin enable newrss.reader
 ```
 
-也可以从源码安装，需要 `python3` 和 `curl`。用它装过、再换成包时，先删掉 `~/.config/omarchy/plugins/newrss.reader` 和 `~/.local/share/applications/NewRSS.desktop`，再执行上面的链接命令：
+之后用 `omarchy update` 更新。从应用启动器打开 NewRSS，或执行 `newrss-reader`；应用已经开着时，再次启动只会把它的窗口提到前面。网页和视频在 Omarchy 的 web app 窗口里打开。按 `b` 或文章列表左上角的按钮在三栏和两栏（收起订阅栏）之间切换；快捷键列在设置页（`,`）里。
+
+图标默认是包里的一张固定图。要让它跟随 Omarchy 的图标集和主题配色，以桌面用户（不要 sudo）把包里的模板放进自己的图标目录，只需一次：
 
 ```bash
-sh apps/omarchy/install.sh
-cd apps/omarchy && python3 -m unittest discover -s tests
+for set in arcade papercraft; do
+  install -Dm644 /usr/share/newrss-reader/icons/$set/newrss-reader.svg.tpl ~/.config/omarchy/icons/$set/newrss-reader.svg.tpl
+done
+omarchy-theme-set-icons
 ```
 
-从应用启动器打开 NewRSS，或执行 `omarchy-shell shell summon newrss.reader ""`。网页和视频在 Omarchy 的 web app 窗口里打开；快捷键列在面板的设置页里。
+0.1 是 shell 插件。从它升级后，清掉它在 shell 里留下的入口；用 `install.sh` 装过的同样处理。订阅和已读状态在 `~/.local/share/newrss-reader/`，不受影响：
 
-发包：`apps/omarchy/packaging/PKGBUILD` 固定到一个已推送的提交，改好其中的 `pkgver`、`_commit` 和校验和后，在一台 Arch 机器上构建并上传，不经过 GitHub Actions：
+```bash
+omarchy plugin disable newrss.reader
+rm -rf ~/.config/omarchy/plugins/newrss.reader ~/.local/share/applications/NewRSS.desktop
+```
+
+也可以从源码构建，需要 `cmake`、`qt6-base`、`qt6-declarative` 和 `python`：
+
+```bash
+cd apps/omarchy
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local
+cmake --build build && sudo cmake --install build
+sudo sh ../fonts/fetch.sh /usr/local/share/newrss-reader/fonts LXGWWenKai
+python3 -m unittest discover -s tests
+```
+
+发包：改 `apps/omarchy/packaging/PKGBUILD` 里的 `pkgver` 或 `pkgrel` 并提交。`build.sh` 把当前检出的提交打成源码包，在干净的 Arch 容器里按 Omarchy 的软件快照构建；整个过程在一台 Arch 机器上完成，不经过 GitHub Actions：
 
 ```bash
 cd apps/omarchy/packaging
-./build.sh                                 # 在干净的 Arch 容器里构建，需要 podman
+./build.sh                                 # 需要 podman
 ./publish.sh newrss-reader-*.pkg.tar.zst   # 加入 r12a 仓库，需要能写 ssdev-labs/homebrew-tap 的 gh 登录
 ```
 
@@ -847,7 +862,7 @@ open apps/apple/NewRSS.xcodeproj   # scheme NewRSS
 cd apps/apple/Core && swift test
 ```
 
-Omarchy (a shell plugin for Omarchy 4's Quickshell shell; ImageMagick adds WebP/AVIF pictures). Install `newrss-reader` from the r12a pacman repository; the packages are not signed. Add this to the end of `/etc/pacman.conf`:
+Omarchy (a standalone app for Omarchy 4: a Qt 6 / QML window over a Python backend, with its own dock icon; ImageMagick adds WebP/AVIF pictures). Install `newrss-reader` from the r12a pacman repository; the packages are not signed. Add this to the end of `/etc/pacman.conf`:
 
 ```ini
 [r12a]
@@ -855,24 +870,41 @@ SigLevel = Optional TrustAll
 Server = https://github.com/ssdev-labs/homebrew-tap/releases/download/pacman
 ```
 
-Then, as the desktop user, link the packaged plugin into the shell once. Later versions arrive with `omarchy update`, which restarts the shell when it finishes; after a plain pacman upgrade, run `omarchy-restart-shell` yourself:
-
 ```bash
 omarchy update
 omarchy pkg add newrss-reader
-ln -sfn /usr/share/newrss-reader/plugin ~/.config/omarchy/plugins/newrss.reader
-OMARCHY_SHELL_IPC_TIMEOUT=30s omarchy-shell shell rescanPlugins && omarchy plugin enable newrss.reader
-omarchy-shell shell summon newrss.reader ""   # or open NewRSS from the app launcher
+newrss-reader   # or open NewRSS from the app launcher
 ```
 
-Or install from source, which needs `python3` and `curl`. When moving from it to the package, delete `~/.config/omarchy/plugins/newrss.reader` and `~/.local/share/applications/NewRSS.desktop` first:
+Later versions arrive with `omarchy update`. Starting the app again raises the window that is already open. `b`, or the button at the top left of the article list, switches between three columns and two (the subscriptions folded away); the other shortcuts are listed in the settings (`,`).
+
+The packaged icon is one fixed picture. For Omarchy's icon sets to redraw it in the theme's colors, put the packaged templates among your own icons once, as the desktop user:
 
 ```bash
-sh apps/omarchy/install.sh
-cd apps/omarchy && python3 -m unittest discover -s tests
+for set in arcade papercraft; do
+  install -Dm644 /usr/share/newrss-reader/icons/$set/newrss-reader.svg.tpl ~/.config/omarchy/icons/$set/newrss-reader.svg.tpl
+done
+omarchy-theme-set-icons
 ```
 
-To publish, point `pkgver`, `_commit` and the checksums in `apps/omarchy/packaging/PKGBUILD` at a pushed commit, then run `./build.sh` (a clean Arch container; needs podman) and `./publish.sh newrss-reader-*.pkg.tar.zst` (needs a gh login that may write to ssdev-labs/homebrew-tap) in that folder. Neither uses GitHub Actions.
+0.1 was a shell plugin. After upgrading from it, or from a copy `install.sh` made, remove what it left in the shell; the subscriptions in `~/.local/share/newrss-reader/` stay:
+
+```bash
+omarchy plugin disable newrss.reader
+rm -rf ~/.config/omarchy/plugins/newrss.reader ~/.local/share/applications/NewRSS.desktop
+```
+
+Or build from source, which needs `cmake`, `qt6-base`, `qt6-declarative` and `python`:
+
+```bash
+cd apps/omarchy
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local
+cmake --build build && sudo cmake --install build
+sudo sh ../fonts/fetch.sh /usr/local/share/newrss-reader/fonts LXGWWenKai
+python3 -m unittest discover -s tests
+```
+
+To publish, raise `pkgver` or `pkgrel` in `apps/omarchy/packaging/PKGBUILD` and commit, then run `./build.sh` (packs the commit that is checked out and builds it in a clean Arch container against Omarchy's package snapshot; needs podman) and `./publish.sh newrss-reader-*.pkg.tar.zst` (needs a gh login that may write to ssdev-labs/homebrew-tap) in that folder. Neither uses GitHub Actions.
 
 ## Local Verification
 

@@ -1,10 +1,8 @@
 import QtQuick
-import qs.Ui
-import qs.Commons
 
 // One line of the sidebar: everything, the starred list, a folder or a feed.
 // `row` is { kind, title, count, icon, error, nested }.
-CursorSurface {
+RowSurface {
   id: root
 
   property var row: ({})
@@ -16,12 +14,12 @@ CursorSurface {
   signal pressed()
   signal pointerMoved(var item, var mouse)
 
-  height: Style.spacing.controlHeight
+  height: Sizes.row
 
   Item {
     id: mark
-    x: Style.space(8) + (root.row.nested ? Style.space(14) : 0)
-    width: Style.space(16)
+    x: 8 + (root.row.nested ? 14 : 0)
+    width: 16
     height: width
     anchors.verticalCenter: parent.verticalCenter
 
@@ -38,46 +36,46 @@ CursorSurface {
       anchors.centerIn: parent
       visible: !logo.visible
       text: root.glyph
-      color: root.row.kind === "starred" ? Color.accent : Qt.darker(Color.foreground, 1.4)
+      color: root.row.kind === "starred" ? theme.accent : Qt.darker(theme.foreground, 1.4)
       font.family: "JetBrainsMono Nerd Font"
-      font.pixelSize: Style.font.body
+      font.pixelSize: Sizes.body
     }
   }
 
   FontText {
     anchors.left: mark.right
-    anchors.leftMargin: Style.space(8)
+    anchors.leftMargin: 8
     anchors.right: tail.left
-    anchors.rightMargin: Style.space(6)
+    anchors.rightMargin: 6
     anchors.verticalCenter: parent.verticalCenter
     height: implicitHeight
     value: root.row.title || ""
-    font.pixelSize: Style.font.subtitle
+    font.pixelSize: Sizes.subtitle
     font.bold: root.row.kind === "folder"
   }
 
   Row {
     id: tail
     anchors.right: parent.right
-    anchors.rightMargin: Style.space(10)
+    anchors.rightMargin: 10
     anchors.verticalCenter: parent.verticalCenter
-    spacing: Style.space(6)
+    spacing: 6
 
     Text {
       visible: !!root.row.error
       text: "\uf071"
-      color: Color.urgent
+      color: theme.urgent
       font.family: "JetBrainsMono Nerd Font"
-      font.pixelSize: Style.font.bodySmall
+      font.pixelSize: Sizes.bodySmall
       anchors.verticalCenter: parent.verticalCenter
     }
 
     Text {
       visible: root.row.count > 0
       text: root.row.count
-      color: Qt.darker(Color.foreground, 1.4)
+      color: Qt.darker(theme.foreground, 1.4)
       font.family: "JetBrainsMono Nerd Font"
-      font.pixelSize: Style.font.bodySmall
+      font.pixelSize: Sizes.bodySmall
       anchors.verticalCenter: parent.verticalCenter
     }
   }

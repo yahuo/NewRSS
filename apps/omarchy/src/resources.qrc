@@ -1,0 +1,16 @@
+<RCC>
+  <qresource prefix="/">
+    <file>qmldir</file>
+    <file>Main.qml</file>
+    <file>ArticlePane.qml</file>
+    <file>EntryRow.qml</file>
+    <file>FontText.qml</file>
+    <file>IconButton.qml</file>
+    <file>InputField.qml</file>
+    <file>Picture.qml</file>
+    <file>RowSurface.qml</file>
+    <file>ScrollMark.qml</file>
+    <file>SidebarRow.qml</file>
+    <file>Sizes.qml</file>
+  </qresource>
+</RCC>

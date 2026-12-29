@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=NewRSS
+Comment=RSS and YouTube subscriptions
+Exec=newrss-reader
+Icon=newrss-reader
+Terminal=false
+Categories=Network;Feed;News;
+StartupWMClass=newrss-reader

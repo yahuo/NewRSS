@@ -1,44 +1,37 @@
 # Maintainer: yahuo
 pkgname=newrss-reader
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
-_commit=64cfbda4a8f60949619aea073474c567297cda09
 _wenkai=1.530
-pkgdesc='RSS and YouTube reader for the Omarchy shell'
-arch=('any')
+pkgdesc='RSS and YouTube reader for Omarchy'
+arch=('x86_64')
 url='https://github.com/yahuo/NewRSS'
 license=('MIT' 'OFL-1.1')
-depends=('omarchy' 'python')
+depends=('omarchy' 'python' 'qt6-base' 'qt6-declarative')
+makedepends=('cmake')
 optdepends=('imagemagick: WebP and AVIF pictures in articles')
+options=('!debug')
+# build.sh packs newrss-reader.tar.gz from the commit that is checked out.
 source=(
-  "NewRSS-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
+  "newrss-reader.tar.gz"
   "LXGWWenKai-Regular-$_wenkai.ttf::https://github.com/lxgw/LxgwWenKai/releases/download/v$_wenkai/LXGWWenKai-Regular.ttf"
   "LXGWWenKai-Medium-$_wenkai.ttf::https://github.com/lxgw/LxgwWenKai/releases/download/v$_wenkai/LXGWWenKai-Medium.ttf"
   "LXGWWenKai-OFL-$_wenkai.txt::https://raw.githubusercontent.com/lxgw/LxgwWenKai/v$_wenkai/OFL.txt"
 )
-sha256sums=('c81df7277f96aa4be9ef19e9fbea7ac6fa33b4fc640d896100dd2cf57acb17eb'
+sha256sums=('SKIP'
             '2d73eea94ad808999d90c0000c239a84a33b09d4bc6ab6c5b8bbf1eda8a7fc8b'
             'f4b8a34d1f838fe411540cb7c97b1c384ac9738a876c4104500bc42508b2312a'
             '1a25e35da1031c6c3436fde545bb9cb5aca954e9873afe510c834b8b79bd21a0')
 
+build() {
+  cmake -B build -S newrss-reader -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build
+}
+
 package() {
-  # Each user links this folder into ~/.config/omarchy/plugins, so updates reach it.
-  local plugin="$pkgdir/usr/share/$pkgname/plugin"
-  install -d "$plugin"
-  cp -r "NewRSS-$_commit/apps/omarchy/plugin/." "$plugin/"
-  # Chinese is set in LXGW WenKai, which the plugin loads from its own folder.
-  install -Dm644 "LXGWWenKai-Regular-$_wenkai.ttf" "$plugin/fonts/LXGWWenKai-Regular.ttf"
-  install -Dm644 "LXGWWenKai-Medium-$_wenkai.ttf" "$plugin/fonts/LXGWWenKai-Medium.ttf"
+  DESTDIR="$pkgdir" cmake --install build
+  # Chinese is set in LXGW WenKai, which the app loads from its own folder.
+  install -Dm644 "LXGWWenKai-Regular-$_wenkai.ttf" "$pkgdir/usr/share/$pkgname/fonts/LXGWWenKai-Regular.ttf"
+  install -Dm644 "LXGWWenKai-Medium-$_wenkai.ttf" "$pkgdir/usr/share/$pkgname/fonts/LXGWWenKai-Medium.ttf"
   install -Dm644 "LXGWWenKai-OFL-$_wenkai.txt" "$pkgdir/usr/share/licenses/$pkgname/LXGWWenKai-OFL.txt"
-  # Named as install.sh names its per-user entry, so the launcher never lists both.
-  install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/NewRSS.desktop" <<EOF
-[Desktop Entry]
-Version=1.0
-Name=NewRSS
-Comment=RSS and YouTube subscriptions
-Exec=omarchy-shell shell summon newrss.reader ""
-Terminal=false
-Type=Application
-Icon=application-rss+xml
-EOF
 }

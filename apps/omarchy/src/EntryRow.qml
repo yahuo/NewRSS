@@ -1,41 +1,39 @@
 import QtQuick
-import qs.Ui
-import qs.Commons
 
 // One entry of the list: unread dot, title, the start of its text, where it
-// is from and when, and its picture. `entry` is a row of the panel's model.
-CursorSurface {
+// is from and when, and its picture. `entry` is a row of the window's model.
+RowSurface {
   id: root
 
   property var entry
   property var reader: null
   property string when: ""
 
-  readonly property int titleLine: Math.round(Style.font.title * 1.45)
-  readonly property int summaryLine: Math.round(Style.font.bodySmall * 1.5)
-  readonly property int pad: Style.space(10)
-  readonly property color dim: Qt.darker(Color.foreground, 1.4)
+  readonly property int titleLine: Math.round(Sizes.title * 1.45)
+  readonly property int summaryLine: Math.round(Sizes.bodySmall * 1.5)
+  readonly property int pad: 10
+  readonly property color dim: Qt.darker(theme.foreground, 1.4)
 
   signal pressed()
   signal pointerMoved(var item, var mouse)
 
   // Two lines of title and one of text, or one and two; then the source.
-  height: pad * 2 + titleLine * 2 + summaryLine * 2 + Style.space(4)
+  height: pad * 2 + titleLine * 2 + summaryLine * 2 + 4
 
   Rectangle {
-    x: Style.space(8)
+    x: 8
     y: root.pad + (root.titleLine - height) / 2
-    width: Style.space(7)
+    width: 7
     height: width
     radius: width / 2
-    color: Color.accent
+    color: theme.accent
     visible: !root.entry.read
   }
 
   Item {
     id: words
     anchors.left: parent.left
-    anchors.leftMargin: Style.space(22)
+    anchors.leftMargin: 22
     anchors.right: picture.visible ? picture.left : parent.right
     anchors.rightMargin: root.pad
     y: root.pad
@@ -49,7 +47,7 @@ CursorSurface {
       wrapMode: Text.Wrap
       lineHeight: root.titleLine
       lineHeightMode: Text.FixedHeight
-      font.pixelSize: Style.font.title
+      font.pixelSize: Sizes.title
       font.bold: !root.entry.read
       opacity: root.entry.read ? 0.6 : 1
     }
@@ -62,7 +60,7 @@ CursorSurface {
       wrapMode: Text.Wrap
       lineHeight: root.summaryLine
       lineHeightMode: Text.FixedHeight
-      font.pixelSize: Style.font.bodySmall
+      font.pixelSize: Sizes.bodySmall
       color: root.dim
       opacity: root.entry.read ? 0.7 : 1
     }
@@ -72,17 +70,17 @@ CursorSurface {
     anchors.left: words.left
     anchors.right: words.right
     anchors.top: words.bottom
-    anchors.topMargin: Style.space(4)
+    anchors.topMargin: 4
     height: root.summaryLine
-    spacing: Style.space(6)
+    spacing: 6
     clip: true
 
     Text {
       visible: root.entry.starred
       text: "\uf005"
-      color: Color.accent
+      color: theme.accent
       font.family: "JetBrainsMono Nerd Font"
-      font.pixelSize: Style.font.caption
+      font.pixelSize: Sizes.caption
       anchors.verticalCenter: parent.verticalCenter
     }
 
@@ -91,13 +89,13 @@ CursorSurface {
       text: "\uf04b"
       color: root.dim
       font.family: "JetBrainsMono Nerd Font"
-      font.pixelSize: Style.font.caption
+      font.pixelSize: Sizes.caption
       anchors.verticalCenter: parent.verticalCenter
     }
 
     FontText {
       value: root.entry.feed + (root.when ? " · " + root.when : "")
-      font.pixelSize: Style.font.caption
+      font.pixelSize: Sizes.caption
       color: root.dim
       anchors.verticalCenter: parent.verticalCenter
     }
@@ -108,7 +106,7 @@ CursorSurface {
     anchors.right: parent.right
     anchors.rightMargin: root.pad
     y: root.pad
-    width: Style.space(64)
+    width: 64
     height: width
     url: root.entry.image
     reader: root.reader

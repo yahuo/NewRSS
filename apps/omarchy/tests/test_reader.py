@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, unquote
 
 # The test servers are local: no proxy between them and the backend.
 os.environ["no_proxy"] = "127.0.0.1"
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "plugin", "backend"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
 
 import net  # noqa: E402
 from main import Reader  # noqa: E402
@@ -231,7 +231,7 @@ class ReaderTests(unittest.TestCase):
         for request in [{"url": "file:///etc/passwd"}, {"url": "javascript:alert(1)"}, {"entry": odd["id"]}]:
             self.assertEqual(self.ask("open", **request)["error"], "没有可以打开的地址")
 
-    def test_pictures_the_shell_cannot_draw(self):
+    def test_pictures_the_window_cannot_draw(self):
         self.assertFalse(self.ask("picture", url="file:///etc/passwd")["ok"])
         # Only pictures are kept and only two formats are handed to ImageMagick, whatever the server calls the bytes.
         self.assertEqual(self.ask("picture", url=self.server.url + "/p.txt")["error"], "无法显示这张图片")
