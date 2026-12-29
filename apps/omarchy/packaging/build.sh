@@ -6,8 +6,10 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-# The source is the commit that is checked out: what is not committed is not packaged.
-git -C .. archive --prefix=newrss-reader/ -o packaging/newrss-reader.tar.gz HEAD
+# The source is the commit that is checked out: what is not committed is not
+# packaged. The scripts for a video's subtitles are the Apple apps' own.
+git -C ../../.. archive --prefix=newrss-reader/ -o apps/omarchy/packaging/newrss-reader.tar.gz HEAD \
+  apps/omarchy apps/apple/NewRSS/Subtitles
 podman run --rm -v "$PWD:/packaging" docker.io/library/archlinux:latest bash -euc '
   # Omarchy installs from its own snapshot of Arch, and the app has to be
   # built against the Qt of that snapshot, not a newer one.

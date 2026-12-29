@@ -94,18 +94,21 @@ def get(url, etag=None, modified=None, accept=ACCEPT, limit=LIMIT):
         raise FetchError(str(getattr(error, "reason", None) or error) or "网络错误") from None
 
 
-def call(method, url, payload=None):
-    """A JSON request to the NewRSS server: its answer."""
+def call(method, url, payload=None, token=None, timeout=TIMEOUT):
+    """A JSON request, to the NewRSS server or to the service that translates:
+    its answer. `token` is sent as the bearer of the request."""
     if not is_web(url):
         raise FetchError("地址无效")
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
     data = None
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
     try:
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
-        with _opener.open(request, timeout=TIMEOUT) as response:
+        with _opener.open(request, timeout=timeout) as response:
             answer = json.loads(response.read(LIMIT))
     except urllib.error.HTTPError as error:
         raise FetchError("HTTP %d" % error.code, error.code) from None

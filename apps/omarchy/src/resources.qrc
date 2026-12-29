@@ -14,5 +14,7 @@
     <file>SidebarRow.qml</file>
     <file>Sizes.qml</file>
     <file>VideoPlayer.qml</file>
+    <file alias="SubtitleHook.js">../../apple/NewRSS/Subtitles/SubtitleHook.js</file>
+    <file alias="Subtitles.js">../../apple/NewRSS/Subtitles/Subtitles.js</file>
   </qresource>
 </RCC>
