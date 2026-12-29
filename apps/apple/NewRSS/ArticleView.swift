@@ -7,22 +7,14 @@ struct ArticleView: View {
   @Environment(Presentation.self) private var presentation
   let entry: Entry
 
+  /// The address the page is given. It is an http one because WebKit keeps a
+  /// page with an https address from loading the fonts, which come from the
+  /// app's own scheme, and one the video player accepts as a referrer. Links
+  /// in the page resolve against the entry's address instead.
   private static let appOrigin = URL(string: "http://app.newrss.reader/")
 
-  /// The address the page is given. Videos are embedded, so theirs is an
-  /// origin the player accepts as a referrer; articles use their own so
-  /// relative links resolve. Both are http ones: WebKit keeps a page with an
-  /// https address from loading the fonts, which come from the app's own scheme.
-  private var pageURL: URL? {
-    guard entry.videoID == nil, let url = entry.webURL,
-      var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
-    else { return Self.appOrigin }
-    parts.scheme = "http"
-    return parts.url
-  }
-
   var body: some View {
-    WebView(entryID: entry.id, baseURL: pageURL, open: presentation.open) {
+    WebView(entryID: entry.id, baseURL: Self.appOrigin, open: presentation.open) {
       ArticleHTML.page(
         entry: entry, contentHTML: store.contentHTML(for: entry),
         dateText: entry.publishedAt.formatted(date: .abbreviated, time: .shortened))
@@ -66,6 +58,8 @@ private struct WebView: PlatformViewRepresentable {
 
   private func makeView(_ context: Context) -> WKWebView {
     let configuration = WKWebViewConfiguration()
+    // Feed markup must not ride on what the built-in browser is signed in to.
+    configuration.websiteDataStore = .nonPersistent()
     configuration.preferences.isElementFullscreenEnabled = true
     configuration.setURLSchemeHandler(FontSchemeHandler(), forURLScheme: ArticleHTML.fontScheme)
     #if os(iOS)

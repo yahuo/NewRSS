@@ -7,7 +7,6 @@ import WebKit
 @Observable
 final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
   let webView: WKWebView
-  private(set) var title = ""
   private(set) var address: URL?
   private(set) var canGoBack = false
   private(set) var canGoForward = false
@@ -28,7 +27,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
     webView.allowsBackForwardNavigationGestures = true
     webView.navigationDelegate = self
     webView.uiDelegate = self
-    track(\.title)
     track(\.url)
     track(\.canGoBack)
     track(\.canGoForward)
@@ -59,7 +57,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
   }
 
   private func sync() {
-    title = webView.title ?? ""
     address = webView.url ?? address
     canGoBack = webView.canGoBack
     canGoForward = webView.canGoForward
@@ -115,7 +112,7 @@ struct BrowserView: View {
           ProgressView(value: browser.progress).progressViewStyle(.linear)
         }
       }
-      .navigationTitle(browser.title.isEmpty ? browser.address?.host() ?? "" : browser.title)
+      .navigationTitle(site)
       .toolbar {
         #if os(macOS)
           ToolbarItemGroup(placement: .navigation) {
@@ -140,6 +137,13 @@ struct BrowserView: View {
           }
         #endif
       }
+  }
+
+  /// Where the page really comes from. A page picks its own title, so that is
+  /// not what the bar shows.
+  private var site: String {
+    guard let address = browser.address, let host = address.host() else { return "" }
+    return address.scheme == "https" ? host : "\(address.scheme ?? "")://\(host)"
   }
 
   private var close: some View {

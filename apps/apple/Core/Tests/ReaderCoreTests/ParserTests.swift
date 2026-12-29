@@ -110,6 +110,7 @@ import Testing
     let page = ArticleHTML.page(entry: entry, contentHTML: "<p>body</p>", dateText: "今天")
     #expect(page.contains("Content-Security-Policy"))
     #expect(page.contains("default-src 'none'"))
+    #expect(page.contains("<base href=\"https://e.example/a?b=1&amp;c=2\">"))
     #expect(page.contains("<a href=\"https://e.example/a?b=1&amp;c=2\">T &quot;q&quot; &lt;x&gt;</a>"))
     #expect(page.contains("Feed &lt;1&gt; · 今天"))
     #expect(page.contains("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?playsinline=1"))
