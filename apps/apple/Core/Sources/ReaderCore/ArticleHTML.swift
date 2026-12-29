@@ -7,7 +7,7 @@ public enum ArticleHTML {
   static let policy =
     "default-src 'none'; img-src * data: blob:; media-src *; style-src 'unsafe-inline'; "
     + "frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com; "
-    + "font-src \(fontScheme):; form-action 'none'; base-uri 'none'"
+    + "font-src \(fontScheme):; form-action 'none'; base-uri http: https:"
 
   /// The scheme the app serves its font files under.
   public static let fontScheme = "reader-font"
@@ -29,6 +29,9 @@ public enum ArticleHTML {
   public static func page(entry: Entry, contentHTML: String, dateText: String) -> String {
     let title = HTMLText.escape(entry.title)
     let heading = entry.url.map { "<a href=\"\(HTMLText.escape($0))\">\(title)</a>" } ?? title
+    // The page itself is loaded under the app's own address, so the entry's
+    // address is what relative links and images in the feed's markup resolve against.
+    let base = entry.webURL.map { "<base href=\"\(HTMLText.escape($0.absoluteString))\">" } ?? ""
     let author = entry.author == entry.feedTitle ? nil : entry.author
     let meta = [entry.feedTitle, author ?? "", dateText]
       .filter { !$0.isEmpty }.map(HTMLText.escape).joined(separator: " · ")
@@ -46,6 +49,8 @@ public enum ArticleHTML {
       <head>
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+      \(base)
+      <meta name="referrer" content="no-referrer">
       <meta http-equiv="Content-Security-Policy" content="\(policy)">
       <style>\(fontFaces)\n\(style)</style>
       </head>
