@@ -61,6 +61,7 @@ struct EntryListView: View {
           Text("添加 RSS 地址、网站地址或 YouTube 频道")
         } actions: {
           Button("添加订阅") { presentation.addingFeed = true }
+          Button("导入 OPML…") { presentation.importing = true }
         }
       } else if store.entries.isEmpty {
         ContentUnavailableView(

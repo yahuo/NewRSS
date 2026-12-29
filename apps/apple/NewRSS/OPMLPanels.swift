@@ -1,0 +1,71 @@
+import ReaderCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+extension View {
+  /// The file panels that import and export the subscriptions, and what came of
+  /// them. A sheet needs its own: the view under it cannot show any meanwhile.
+  func opmlPanels(importing: Binding<Bool>, exporting: Binding<Bool>) -> some View {
+    modifier(OPMLPanels(importing: importing, exporting: exporting))
+  }
+}
+
+private struct OPMLPanels: ViewModifier {
+  @Environment(ReaderStore.self) private var store
+  @Binding var importing: Bool
+  @Binding var exporting: Bool
+
+  @State private var notice: String?
+
+  func body(content: Content) -> some View {
+    content
+      .fileImporter(isPresented: $importing, allowedContentTypes: [.opml, .xml]) { result in
+        importOPML(result)
+      }
+      .fileExporter(
+        isPresented: $exporting, document: OPMLDocument(data: store.exportOPML()), contentType: .opml,
+        defaultFilename: "NewRSS"
+      ) { result in
+        if case .failure(let error) = result { notice = error.localizedDescription }
+      }
+      .alert(notice ?? "", isPresented: .init(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+        Button("好") {}
+      }
+  }
+
+  private func importOPML(_ result: Result<URL, any Error>) {
+    do {
+      let url = try result.get()
+      let scoped = url.startAccessingSecurityScopedResource()
+      defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+      let added = try store.importOPML(Data(contentsOf: url))
+      notice = added == 0 ? "没有新的订阅" : "已导入 \(added) 个订阅"
+      Task { await store.refreshAll() }
+    } catch {
+      notice = error.localizedDescription
+    }
+  }
+}
+
+extension UTType {
+  /// Declared in Info.plist: the system does not know OPML files by itself, and
+  /// the file panel of a phone then lets none be chosen.
+  static let opml = UTType(importedAs: "org.opml.opml", conformingTo: .xml)
+}
+
+struct OPMLDocument: FileDocument {
+  static let readableContentTypes: [UTType] = [.opml]
+  var data: Data
+
+  init(data: Data) {
+    self.data = data
+  }
+
+  init(configuration: ReadConfiguration) throws {
+    data = configuration.file.regularFileContents ?? Data()
+  }
+
+  func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+    FileWrapper(regularFileWithContents: data)
+  }
+}

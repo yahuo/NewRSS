@@ -1,8 +1,9 @@
 import ReaderCore
 import SwiftUI
 
-/// The NewRSS server the starred articles are kept on, the model that translates
-/// video subtitles and, on the Mac, the keyboard shortcuts.
+/// The subscriptions as a file, the NewRSS server the starred articles are kept
+/// on, the model that translates video subtitles and, on the Mac, the keyboard
+/// shortcuts.
 struct SettingsView: View {
   @Environment(ReaderStore.self) private var store
   @Environment(\.dismiss) private var dismiss
@@ -10,6 +11,8 @@ struct SettingsView: View {
   @State private var address = ""
   @State private var isWorking = false
   @State private var error: String?
+  @State private var importing = false
+  @State private var exporting = false
   @State private var ai = AIModel()
   @State private var isTryingAI = false
   @State private var aiError: String?
@@ -28,6 +31,11 @@ struct SettingsView: View {
 
   var body: some View {
     Form {
+      Section("订阅") {
+        Button("导入 OPML…") { importing = true }
+        Button("导出 OPML…") { exporting = true }
+          .disabled(store.feeds.isEmpty)
+      }
       Section {
         TextField("地址", text: $address, prompt: Text("例如 192.168.1.10:8787"))
           .autocorrectionDisabled()
@@ -109,6 +117,7 @@ struct SettingsView: View {
       #endif
     }
     .formStyle(.grouped)
+    .opmlPanels(importing: $importing, exporting: $exporting)
     .onAppear {
       address = store.server
       ai = store.ai
