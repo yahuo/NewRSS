@@ -26,6 +26,9 @@ Type=Application
 Icon=application-rss+xml
 EOF
 
+# The shell takes a few seconds to take in a plugin folder that just appeared,
+# longer than it is given to answer by default.
+export OMARCHY_SHELL_IPC_TIMEOUT=30s
 omarchy-shell shell rescanPlugins >/dev/null
 omarchy plugin enable "$id"
 echo "Open NewRSS from the app launcher, or bind a key to: omarchy-shell shell summon $id \"\""
