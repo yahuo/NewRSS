@@ -99,7 +99,7 @@ Window {
         ["e", "导出 OPML"]] },
       { title: "文章列表", keys: [
         ["Enter", "阅读"], ["m", "已读 / 未读"], ["A", "全部标为已读"], ["u", "只看未读 / 看全部"],
-        ["s", "收藏 / 取消收藏"], ["o", "打开原文"], ["v", "播放视频"]] },
+        ["s", "收藏 / 取消收藏"], ["o", "打开原文"], ["v", "播放 / 停止视频"]] },
       { title: "文章", keys: [
         ["j / k", "滚动"], ["空格", "翻页"], ["Enter", "打开原文 / 播放视频"], ["s", "收藏 / 取消收藏"],
         ["y", "复制链接"], ["h", "回到列表"]] }
@@ -493,8 +493,12 @@ Window {
       if (id) ask("open", { entry: id })
     }
 
+    // Plays the entry's video in its article, or stops it when it is playing.
     function play(id) {
-      if (id) ask("open", { entry: id, video: true })
+      var index = indexOfEntry(id)
+      if (id !== shown && (index < 0 || !entryModel.get(index).video)) return
+      articlePane.playingId = articlePane.playingId === id ? 0 : id
+      if (id !== shown) showEntry(index)
     }
 
     function copyLink() {
@@ -963,7 +967,7 @@ Window {
           IconButton {
             anchors.verticalCenter: parent.verticalCenter
             visible: root.article !== null && root.article.video
-            icon: "\uf04b"
+            icon: articlePane.playing ? "\uf04d" : "\uf04b"
             onClicked: root.play(root.shown)
           }
 

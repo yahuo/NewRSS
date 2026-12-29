@@ -439,7 +439,7 @@ omarchy update
 omarchy pkg add newrss-reader
 ```
 
-之后用 `omarchy update` 更新。从应用启动器打开 NewRSS，或执行 `newrss-reader`；应用已经开着时，再次启动只会把它的窗口提到前面。网页和视频在 Omarchy 的 web app 窗口里打开。按 `b` 或文章列表左上角的按钮在三栏和两栏（收起订阅栏）之间切换；快捷键列在设置页（`,`）里。
+之后用 `omarchy update` 更新。从应用启动器打开 NewRSS，或执行 `newrss-reader`；应用已经开着时，再次启动只会把它的窗口提到前面。网页在 Omarchy 的 web app 窗口里打开，视频在文章里直接播放（`v` 或点封面，播放器自带全屏按钮，`Esc` 退出全屏）。按 `b` 或文章列表左上角的按钮在三栏和两栏（收起订阅栏）之间切换；快捷键列在设置页（`,`）里。
 
 应用开着时，顶栏托盘里有它的图标：左键把窗口提到前面，右键菜单里的「设置」打开设置页。新图标先出现在托盘的折叠区，要常驻顶栏就在托盘的管理列表里把它固定，列表里它叫 `newrss-reader`。关掉窗口应用就退出，图标随之消失。
 
@@ -452,7 +452,7 @@ omarchy plugin disable newrss.reader
 rm -rf ~/.config/omarchy/plugins/newrss.reader ~/.local/share/applications/NewRSS.desktop
 ```
 
-也可以从源码构建，需要 `cmake`、`qt6-base`、`qt6-declarative`、`qt6-svg` 和 `python`：
+也可以从源码构建，需要 `cmake`、`qt6-base`、`qt6-declarative`、`qt6-svg`、`qt6-webengine` 和 `python`：
 
 ```bash
 cd apps/omarchy
@@ -873,7 +873,7 @@ omarchy pkg add newrss-reader
 newrss-reader   # or open NewRSS from the app launcher
 ```
 
-Later versions arrive with `omarchy update`. Starting the app again raises the window that is already open. `b`, or the button at the top left of the article list, switches between three columns and two (the subscriptions folded away); the other shortcuts are listed in the settings (`,`).
+Later versions arrive with `omarchy update`. Starting the app again raises the window that is already open. Pages open in an Omarchy web app window, and videos play inside their articles (`v` or a click on the picture; the player has its own full-screen button, and `Esc` leaves full screen). `b`, or the button at the top left of the article list, switches between three columns and two (the subscriptions folded away); the other shortcuts are listed in the settings (`,`).
 
 While the app is open it has an icon in the tray of the top bar: a click brings the window forward, and 「设置」 in its right-click menu opens the settings. A new icon starts in the tray's drawer; pin it from the tray's list, where it is named `newrss-reader`, to keep it on the bar. Closing the window quits the app and the icon goes with it.
 
@@ -886,7 +886,7 @@ omarchy plugin disable newrss.reader
 rm -rf ~/.config/omarchy/plugins/newrss.reader ~/.local/share/applications/NewRSS.desktop
 ```
 
-Or build from source, which needs `cmake`, `qt6-base`, `qt6-declarative`, `qt6-svg` and `python`:
+Or build from source, which needs `cmake`, `qt6-base`, `qt6-declarative`, `qt6-svg`, `qt6-webengine` and `python`:
 
 ```bash
 cd apps/omarchy

@@ -6,11 +6,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Gui Network Qml Quick)
+find_package(Qt6 REQUIRED COMPONENTS Gui Network Qml Quick WebEngineQuick)
 include(GNUInstallDirs)
 
 add_executable(newrss-reader src/main.cpp src/backend.cpp src/theme.cpp src/resources.qrc)
-target_link_libraries(newrss-reader PRIVATE Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick)
+target_link_libraries(newrss-reader PRIVATE Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::WebEngineQuick)
 
 # The app looks for its backend and fonts in ../share/newrss-reader, seen from
 # its own folder, so it runs from whatever prefix it is installed under.
