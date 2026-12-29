@@ -12,3 +12,7 @@ outputs
 codex
 cookies
 secrets
+.build
+xcuserdata
+DerivedData
+__pycache__
