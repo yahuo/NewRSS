@@ -7,6 +7,13 @@ Item {
 
   property var article: null
   property var reader: null
+  // The entry whose video plays in place of its picture, until another article is shown.
+  property int playingId: 0
+  readonly property bool playing: article !== null && article.video && article.id === playingId
+  // The player's own button makes the video fill the screen.
+  readonly property bool full: player.item !== null && player.item.isFullScreen
+  // What the window was before that.
+  property int windowed: Window.Windowed
   readonly property color dim: Qt.darker(theme.foreground, 1.4)
   readonly property int margin: 28
   // What rich text has no property for. The line height is a share of the
@@ -20,6 +27,20 @@ Item {
 
   signal linkActivated(string url)
   signal playRequested()
+
+  onArticleChanged: if (!article || article.id !== playingId) playingId = 0
+  // Full screen, the keys are the player's, as they are in a browser.
+  onFullChanged: {
+    var window = Window.window
+    if (full) {
+      windowed = window.visibility
+      window.visibility = Window.FullScreen
+      player.item.forceActiveFocus()
+    } else {
+      window.visibility = windowed
+      reader.forceActiveFocus()
+    }
+  }
 
   function scrollBy(distance) {
     page.contentY = Math.max(0, Math.min(page.contentHeight - page.height, page.contentY + distance))
@@ -69,6 +90,7 @@ Item {
       }
 
       Rectangle {
+        id: frame
         visible: root.article !== null && root.article.video
         width: parent.width
         height: Math.round(width * 9 / 16)
@@ -165,6 +187,47 @@ Item {
         wrapMode: Text.Wrap
         font.pixelSize: Sizes.subtitle
         color: root.dim
+      }
+    }
+  }
+
+  // The player lies over the video's picture and not in the page, which would
+  // take a drag on the player's controls for a scroll.
+  Item {
+    id: screen
+    anchors.fill: parent
+    clip: true
+
+    Loader {
+      id: player
+      parent: root.full ? root.Window.contentItem : screen
+      x: root.full ? 0 : column.x + frame.x
+      y: root.full ? 0 : column.y + frame.y - page.contentY
+      width: root.full ? parent.width : frame.width
+      height: root.full ? parent.height : frame.height
+      active: root.playing
+      source: "VideoPlayer.qml"
+      onLoaded: {
+        item.reader = root.reader
+        item.video = root.article.video_id
+      }
+    }
+
+    // The wheel scrolls the article over the player too.
+    Item {
+      x: player.x
+      y: player.y
+      width: player.width
+      height: player.height
+      visible: root.playing && !root.full
+
+      WheelHandler {
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        // As far as the page itself goes: a touchpad by its own distance, a wheel by lines.
+        onWheel: function(event) {
+          var touched = event.phase !== Qt.NoScrollPhase && event.pixelDelta.y !== 0
+          root.scrollBy(touched ? -event.pixelDelta.y : -event.angleDelta.y / 120 * Qt.styleHints.wheelScrollLines * 24)
+        }
       }
     }
   }

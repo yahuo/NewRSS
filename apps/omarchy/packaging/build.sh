@@ -12,7 +12,7 @@ podman run --rm -v "$PWD:/packaging" docker.io/library/archlinux:latest bash -eu
   # Omarchy installs from its own snapshot of Arch, and the app has to be
   # built against the Qt of that snapshot, not a newer one.
   echo "Server = https://stable-mirror.omarchy.org/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
-  pacman -Syuu --noconfirm --needed base-devel cmake qt6-base qt6-declarative
+  pacman -Syuu --noconfirm --needed base-devel cmake qt6-base qt6-declarative qt6-webengine
   # makepkg refuses to run as root.
   useradd -m builder
   install -o builder -m644 /packaging/PKGBUILD /packaging/newrss-reader.tar.gz /home/builder/

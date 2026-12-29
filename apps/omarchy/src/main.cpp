@@ -8,6 +8,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QStandardPaths>
+#include <QtWebEngineQuick/qtwebenginequickglobal.h>
 
 #include "backend.h"
 #include "theme.h"
@@ -35,6 +36,8 @@ static void installIconTemplates(const QString &data) {
 }
 
 int main(int argc, char *argv[]) {
+    // Videos play in a web view, which has to be set up before the app is.
+    QtWebEngineQuick::initialize();
     QGuiApplication app(argc, argv);
     app.setApplicationName("newrss-reader");
     app.setOrganizationName("newrss-reader");

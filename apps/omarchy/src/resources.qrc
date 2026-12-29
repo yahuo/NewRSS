@@ -13,5 +13,6 @@
     <file>SettingsPage.qml</file>
     <file>SidebarRow.qml</file>
     <file>Sizes.qml</file>
+    <file>VideoPlayer.qml</file>
   </qresource>
 </RCC>

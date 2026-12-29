@@ -225,6 +225,9 @@ class ReaderTests(unittest.TestCase):
             ],
         )
         self.assertEqual(self.ask("article", entry=odd["id"])["article"]["url"], "")
+        played = self.ask("article", entry=video["id"])["article"]
+        self.assertEqual((played["video"], played["video_id"]), (True, "dQw4w9WgXcQ"))
+        self.assertEqual((article["video"], article["video_id"]), (False, ""))
         # A picture is only ever asked for from the web.
         self.assertEqual(odd["image"], "")
         self.assertFalse(self.ask("article", entry=10 ** 6)["ok"])
@@ -237,7 +240,7 @@ class ReaderTests(unittest.TestCase):
 
     def test_opening(self):
         first, video, odd = self.entries()
-        self.assertTrue(self.ask("open", entry=video["id"], video=True)["ok"])
+        self.assertTrue(self.ask("open", entry=video["id"])["ok"])
         self.until(lambda: os.path.exists(self.opened))
         with open(self.opened) as file:
             self.assertEqual(file.read(), "https://www.youtube.com/watch?v=dQw4w9WgXcQ")

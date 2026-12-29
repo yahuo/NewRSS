@@ -1,6 +1,6 @@
 # Maintainer: yahuo
 pkgname=newrss-reader
-pkgver=0.2.2
+pkgver=0.2.3
 pkgrel=1
 _wenkai=1.530
 pkgdesc='RSS and YouTube reader for Omarchy'
@@ -8,7 +8,8 @@ arch=('x86_64')
 url='https://github.com/yahuo/NewRSS'
 license=('MIT' 'OFL-1.1')
 # qt6-svg: the tray shows the icon by its name only with the SVG icon engine.
-depends=('omarchy' 'python' 'qt6-base' 'qt6-declarative' 'qt6-svg')
+# qt6-webengine: videos play in their articles.
+depends=('omarchy' 'python' 'qt6-base' 'qt6-declarative' 'qt6-svg' 'qt6-webengine')
 makedepends=('cmake')
 optdepends=('imagemagick: WebP and AVIF pictures in articles')
 options=('!debug')

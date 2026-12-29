@@ -109,9 +109,11 @@ class Reader:
         # The feed's own picture leads the article unless the text already shows pictures.
         if not entry["video"] and any(block["type"] == "image" for block in blocks):
             image = ""
+        # The window writes the id into the page that plays the video.
+        video = entry["video"] if valid_video_id(entry["video"]) else ""
         entry.update(
-            blocks=blocks, image=image, video=bool(entry["video"]), starred=self._is_saved(entry["url"], saved),
-            url=entry["url"] if net.is_web(entry["url"]) else "",
+            blocks=blocks, image=image, video=bool(video), video_id=video,
+            starred=self._is_saved(entry["url"], saved), url=entry["url"] if net.is_web(entry["url"]) else "",
         )
         return {"article": entry}
 
@@ -124,14 +126,12 @@ class Reader:
             self.store.mark_all_read(request.get("scope"))
 
     def cmd_open(self, request):
-        """Opens an entry's page or video, or a link in its text, in a web app window."""
+        """Opens an entry's page, or a link in its text, in a web app window."""
         url = request.get("url")
         if url is None:
             with self.lock:
                 entry = self.store.entry(request.get("entry")) or {}
             url = entry.get("url")
-            if request.get("video") and valid_video_id(entry.get("video")):
-                url = "https://www.youtube.com/watch?v=" + entry["video"]
         if not net.is_web(url):
             raise Failure("没有可以打开的地址")
         try:
