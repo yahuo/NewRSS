@@ -30,9 +30,6 @@ struct SettingsView: View {
             .textInputAutocapitalization(.never)
             .keyboardType(.URL)
           #endif
-          .onSubmit(save)
-        Button("保存", action: save)
-          .disabled(isWorking)
       } header: {
         Text("NewRSS 服务器")
       } footer: {
@@ -55,8 +52,6 @@ struct SettingsView: View {
           TextField("模型", text: $ai.name, prompt: Text("模型名"))
             .labelsHidden()
         }
-        Button("保存", action: saveAI)
-          .disabled(isTryingAI)
       } header: {
         Text("AI 模型")
       } footer: {
@@ -73,6 +68,13 @@ struct SettingsView: View {
             LabeledContent(name, value: keys)
           }
         }
+        Section {
+        } footer: {
+          Button("完成", action: finish)
+            .keyboardShortcut(.defaultAction)
+            .disabled(isWorking || isTryingAI)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
       #endif
     }
     .formStyle(.grouped)
@@ -88,7 +90,8 @@ struct SettingsView: View {
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .confirmationAction) {
-          Button("完成") { dismiss() }
+          Button("完成", action: finish)
+            .disabled(isWorking || isTryingAI)
         }
       }
     #endif
@@ -120,32 +123,44 @@ struct SettingsView: View {
     }
   }
 
-  private func saveAI() {
-    guard !isTryingAI else { return }
-    isTryingAI = true
-    aiError = nil
+  /// Saves what was changed and closes. An error keeps the page open; what was
+  /// saved in spite of it counts as unchanged the next time.
+  private func finish() {
     Task {
-      do {
-        try await store.setAI(ai)
-      } catch {
-        aiError = error.localizedDescription
-      }
-      isTryingAI = false
+      async let server = saveServer()
+      async let model = saveAI()
+      if await (server, model) == (true, true) { dismiss() }
     }
   }
 
-  private func save() {
-    guard !isWorking else { return }
-    isWorking = true
+  private func saveServer() async -> Bool {
     error = nil
-    Task {
-      do {
-        try await store.setServer(address)
-        address = store.server
-      } catch {
-        self.error = error.localizedDescription
-      }
-      isWorking = false
+    guard address != store.server else { return true }
+    isWorking = true
+    defer { isWorking = false }
+    do {
+      try await store.setServer(address)
+      address = store.server
+      return store.syncError == nil
+    } catch {
+      self.error = error.localizedDescription
+      return false
+    }
+  }
+
+  private func saveAI() async -> Bool {
+    aiError = nil
+    let old = store.ai
+    guard ai != old else { return true }
+    isTryingAI = true
+    defer { isTryingAI = false }
+    do {
+      try await store.setAI(ai)
+      return true
+    } catch {
+      if store.ai != old { ai = store.ai }
+      aiError = error.localizedDescription
+      return false
     }
   }
 }
