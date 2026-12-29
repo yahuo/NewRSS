@@ -48,6 +48,7 @@ struct SettingsView: View {
             .focused($editing, equals: .baseURL)
             #if os(iOS)
               .keyboardType(.URL)
+              .modifier(Sideways())
             #endif
         }
         LabeledContent("API Key") {
@@ -82,6 +83,7 @@ struct SettingsView: View {
       .autocorrectionDisabled()
       #if os(iOS)
         .textInputAutocapitalization(.never)
+        .labeledContentStyle(OneLine())
       #endif
       Section {
         Picker("字幕样式", selection: $bilingual) {
@@ -207,3 +209,25 @@ struct SettingsView: View {
     }
   }
 }
+
+#if os(iOS)
+  /// Lets a finger slide a text field that is longer than its place.
+  private struct Sideways: ViewModifier {
+    func body(content: Content) -> some View {
+      ScrollView(.horizontal, showsIndicators: false) {
+        content.fixedSize()
+      }
+      .defaultScrollAnchor(.trailing)
+    }
+  }
+
+  /// The form's own style puts a long value on a line below its label.
+  private struct OneLine: LabeledContentStyle {
+    func makeBody(configuration: Configuration) -> some View {
+      HStack {
+        configuration.label
+        configuration.content
+      }
+    }
+  }
+#endif
