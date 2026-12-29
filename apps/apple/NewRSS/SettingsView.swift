@@ -13,6 +13,8 @@ struct SettingsView: View {
   @State private var ai = AIModel()
   @State private var isTryingAI = false
   @State private var aiError: String?
+  @State private var models: [String] = []
+  @State private var bilingual = false
 
   #if os(macOS)
     private static let shortcuts = [
@@ -49,8 +51,22 @@ struct SettingsView: View {
             .labelsHidden()
         }
         LabeledContent("模型") {
-          TextField("模型", text: $ai.name, prompt: Text("模型名"))
-            .labelsHidden()
+          HStack {
+            TextField("模型", text: $ai.name, prompt: Text("模型名"))
+              .labelsHidden()
+            if !models.isEmpty {
+              Menu {
+                Picker("模型", selection: $ai.name) {
+                  ForEach(models, id: \.self) { Text($0) }
+                }
+                .pickerStyle(.inline)
+              } label: {
+                Label("选择模型", systemImage: "chevron.up.chevron.down").labelStyle(.iconOnly)
+              }
+              .menuIndicator(.hidden)
+              .fixedSize()
+            }
+          }
         }
       } header: {
         Text("AI 模型")
@@ -62,6 +78,14 @@ struct SettingsView: View {
       #if os(iOS)
         .textInputAutocapitalization(.never)
       #endif
+      Section {
+        Picker("字幕样式", selection: $bilingual) {
+          Text("仅中文").tag(false)
+          Text("中英双语").tag(true)
+        }
+      } footer: {
+        Text("选仅中文时，还没有译文的字幕先显示原文。")
+      }
       #if os(macOS)
         Section("快捷键") {
           ForEach(Self.shortcuts, id: \.0) { name, keys in
@@ -81,6 +105,14 @@ struct SettingsView: View {
     .onAppear {
       address = store.server
       ai = store.ai
+      bilingual = store.bilingual
+    }
+    .task(id: [ai.baseURL, ai.apiKey]) {
+      // The list is a convenience: without one the name is typed.
+      models = []
+      guard !ai.baseURL.isEmpty, (try? await Task.sleep(for: .milliseconds(600))) != nil else { return }
+      let found = (try? await store.models(of: ai)) ?? []
+      if !Task.isCancelled { models = found }
     }
     #if os(macOS)
       .frame(width: 460)
@@ -117,9 +149,9 @@ struct SettingsView: View {
     } else if isTryingAI {
       Text("正在试译…")
     } else if store.ai.baseURL.isEmpty {
-      Text("填好后，看 YouTube 视频时自动显示双语字幕。使用 OpenAI 兼容接口。")
+      Text("填好后，看 YouTube 视频时自动显示中文字幕。使用 OpenAI 兼容接口。")
     } else {
-      Text("看 YouTube 视频时自动显示双语字幕，用播放器的字幕按钮开关。")
+      Text("看 YouTube 视频时自动显示中文字幕，用播放器的字幕按钮开关。")
     }
   }
 
@@ -127,6 +159,12 @@ struct SettingsView: View {
   /// saved in spite of it counts as unchanged the next time.
   private func finish() {
     Task {
+      do {
+        if bilingual != store.bilingual { try store.setBilingual(bilingual) }
+      } catch {
+        aiError = error.localizedDescription
+        return
+      }
       async let server = saveServer()
       async let model = saveAI()
       if await (server, model) == (true, true) { dismiss() }

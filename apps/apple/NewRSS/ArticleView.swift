@@ -66,10 +66,10 @@ private enum Subtitles {
   static let world = WKContentWorld.world(name: "subtitles")
   static let handler = "translate"
 
-  static let scripts = [
-    script("SubtitleHook", in: .page),
-    script("Subtitles", in: world, then: "newrssSubtitles.start((items) => webkit.messageHandlers.\(handler).postMessage(items));"),
-  ]
+  static func scripts(bilingual: Bool) -> [WKUserScript] {
+    let start = "newrssSubtitles.start((items) => webkit.messageHandlers.\(handler).postMessage(items), \(bilingual));"
+    return [script("SubtitleHook", in: .page), script("Subtitles", in: world, then: start)]
+  }
 
   private static func script(_ name: String, in world: WKContentWorld, then call: String = "") -> WKUserScript {
     let source = Bundle.main.url(forResource: name, withExtension: "js").flatMap { try? String(contentsOf: $0, encoding: .utf8) }
@@ -111,13 +111,16 @@ private struct WebView: PlatformViewRepresentable {
 
   private func update(_ view: WKWebView, _ context: Context) {
     context.coordinator.open = open
-    // Setting up the translation takes effect on the video that is open.
-    guard context.coordinator.loadedID != entryID || context.coordinator.loadedAI != store.ai else { return }
+    // The subtitle settings take effect on the video that is open.
+    let coordinator = context.coordinator
+    guard coordinator.loadedID != entryID || coordinator.loadedAI != store.ai || coordinator.loadedBilingual != store.bilingual
+    else { return }
     context.coordinator.loadedID = entryID
     context.coordinator.loadedAI = store.ai
+    context.coordinator.loadedBilingual = store.bilingual
     let scripts = view.configuration.userContentController
     scripts.removeAllUserScripts()
-    if !store.ai.baseURL.isEmpty { Subtitles.scripts.forEach(scripts.addUserScript) }
+    if !store.ai.baseURL.isEmpty { Subtitles.scripts(bilingual: store.bilingual).forEach(scripts.addUserScript) }
     context.coordinator.pendingLoads += 1
     view.loadHTMLString(page(), baseURL: baseURL)
   }
@@ -134,6 +137,7 @@ private struct WebView: PlatformViewRepresentable {
     let store: ReaderStore
     var loadedID: Int64?
     var loadedAI: AIModel?
+    var loadedBilingual: Bool?
     /// Shows a page in the built-in browser.
     var open: (URL) -> Void = { _ in }
     /// Loads the app started that the policy below has not let through yet.
