@@ -8,6 +8,9 @@ WebEngineView {
   property string video: ""
   property Item reader: null
 
+  // A link in the player, as the one to the video's page on YouTube.
+  signal linkActivated(string url)
+
   backgroundColor: "black"
   settings.playbackRequiresUserGesture: false
   // YouTube refuses to play in a page that has no address, so the page gets one.
@@ -20,6 +23,7 @@ WebEngineView {
     + " referrerpolicy=\"strict-origin-when-cross-origin\"></iframe>",
     "http://app.newrss.reader/")
   onFullScreenRequested: function(request) { request.accept() }
+  onNewWindowRequested: function(request) { linkActivated(request.requestedUrl.toString()) }
   // A click works the player and leaves the keys with the reader. Without the
   // focus the player would not get the click at all.
   onActiveFocusChanged: if (activeFocus && !isFullScreen) reader.forceActiveFocus()
