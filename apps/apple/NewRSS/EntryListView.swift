@@ -4,7 +4,6 @@ import SwiftUI
 struct EntryListView: View {
   @Environment(ReaderStore.self) private var store
   @Environment(Presentation.self) private var presentation
-  @Environment(\.openURL) private var openURL
   @Binding var selection: Int64?
 
   var body: some View {
@@ -19,7 +18,7 @@ struct EntryListView: View {
         .contextMenu {
           Button(entry.isRead ? "标为未读" : "标为已读") { store.setRead(entry.id, !entry.isRead) }
           if let link = entry.webURL {
-            Button("在浏览器中打开") { openURL(link) }
+            Button("在浏览器中打开") { presentation.open(link) }
           }
         }
     }
@@ -78,17 +77,17 @@ private struct EntryRow: View {
 
       VStack(alignment: .leading, spacing: 3) {
         Text(entry.title)
-          .font(.headline)
+          .typeface(.headline, weight: .semibold)
           .foregroundStyle(entry.isRead ? .secondary : .primary)
           .lineLimit(2)
         if !entry.summary.isEmpty, entry.videoID == nil {
           Text(entry.summary)
-            .font(.subheadline)
+            .typeface(.subheadline)
             .foregroundStyle(.secondary)
             .lineLimit(2)
         }
         Text(caption)
-          .font(.caption)
+          .typeface(.caption)
           .foregroundStyle(.tertiary)
           .lineLimit(1)
       }

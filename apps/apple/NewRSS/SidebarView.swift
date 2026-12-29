@@ -29,7 +29,7 @@ struct SidebarView: View {
   var body: some View {
     List(selection: $selection) {
       Label("全部", systemImage: "tray.full")
-        .badge(store.totalUnread)
+        .badge(count: store.totalUnread)
         .tag(Scope.all)
 
       ForEach(store.folders, id: \.self) { folder in
@@ -95,7 +95,7 @@ struct SidebarView: View {
       .buttonStyle(.borderless)
       Label(folder, systemImage: "folder")
     }
-    .badge(store.unreadCount(inFolder: folder))
+    .badge(count: store.unreadCount(inFolder: folder))
     .tag(Scope.folder(folder))
     .contextMenu {
       Button("重命名…") {
@@ -126,7 +126,7 @@ struct SidebarView: View {
           .foregroundStyle(feed.isYouTube ? Color.red : Color.accentColor)
       }
     }
-    .badge(feed.unreadCount)
+    .badge(count: feed.unreadCount)
     .tag(Scope.feed(feed.id))
     .contextMenu {
       Button("刷新") {
