@@ -7,6 +7,8 @@ Rectangle {
   property string text: ""
   property string icon: ""
   property bool spinning: false
+  // Framed at rest too, for a button that stands alone.
+  property bool outlined: false
   property color foreground: theme.foreground
   property string fontFamily: "JetBrainsMono Nerd Font"
 
@@ -16,7 +18,7 @@ Rectangle {
   implicitHeight: label.implicitHeight + 14
   radius: theme.radius
   color: mouse.pressed ? Qt.alpha(theme.foreground, 0.22) : mouse.containsMouse ? Qt.alpha(theme.foreground, 0.08) : "transparent"
-  border.width: mouse.containsMouse ? 1 : 0
+  border.width: outlined || mouse.containsMouse ? 1 : 0
   border.color: Qt.alpha(theme.foreground, 0.25)
   scale: mouse.pressed ? 0.97 : 1
 

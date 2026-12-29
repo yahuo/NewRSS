@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Window
 import QtCore
@@ -45,6 +46,13 @@ Window {
         }
       }
     }
+  }
+
+  FileDialog {
+    id: opmlDialog
+    title: "导入 OPML"
+    nameFilters: ["OPML (*.opml *.xml)"]
+    onAccepted: root.importOpml(selectedFile)
   }
 
   Item {
@@ -354,7 +362,7 @@ Window {
     }
 
     function add() {
-      askFor("添加订阅：网址、YouTube 频道或 OPML 地址", "", function(text) {
+      askFor("添加订阅：网址、YouTube 频道、OPML 地址或文件路径", "", function(text) {
         if (!text.trim()) return
         say("正在添加…")
         ask("add", { input: text, folder: scope.kind === "folder" ? scope.value : "" }, function(reply) {
@@ -362,6 +370,18 @@ Window {
           reload()
         })
       })
+    }
+
+    function importOpml(file) {
+      say("正在导入…")
+      ask("add", { input: decodeURIComponent(String(file).replace(/^file:\/\//, "")) }, function(reply) {
+        say("已导入 " + reply.added + " 个订阅")
+        reload()
+      })
+    }
+
+    function exportOpml() {
+      ask("export", {}, function(reply) { say("已导出到 " + reply.path) })
     }
 
     function rename() {
@@ -621,6 +641,10 @@ Window {
       if (event.text === "j") toSection(settingsSection + 1)
       else if (event.text === "k") toSection(settingsSection - 1)
       else if (event.text === "l") editSection()
+      else if (pages.children[settingsSection] === subscriptions) {
+        if (event.text === "i") opmlDialog.open()
+        else if (event.text === "e") exportOpml()
+      }
     }
 
     function saveServer(text) {
@@ -732,7 +756,7 @@ Window {
       else if (text === "R") rename()
       else if (text === "f") moveToFolder()
       else if (text === "z") toggleCollapsed()
-      else if (text === "e") ask("export", {}, function(reply) { say("已导出到 " + reply.path) })
+      else if (text === "e") exportOpml()
     }
 
     function pointerAt(where, index, item, mouse) {
@@ -1004,6 +1028,7 @@ Window {
         ScrollMark { view: entryList }
 
         FontText {
+          id: emptyHint
           anchors.centerIn: entryList
           width: entryList.width - 32
           horizontalAlignment: Text.AlignHCenter
@@ -1016,6 +1041,17 @@ Window {
             : "Read Later 里还没有文章，按 s 收藏"
           font.pixelSize: Sizes.subtitle
           color: root.dim
+        }
+
+        IconButton {
+          anchors.top: emptyHint.bottom
+          anchors.topMargin: 14
+          anchors.horizontalCenter: entryList.horizontalCenter
+          visible: root.scope.kind !== "starred" && root.rows.length <= 2
+          text: "导入 OPML…"
+          fontFamily: "LXGW WenKai"
+          outlined: true
+          onClicked: opmlDialog.open()
         }
       }
 
@@ -1210,6 +1246,7 @@ Window {
           anchors.bottomMargin: 22
           value: pageScope.activeFocus ? "Esc 返回"
             : pages.children[root.settingsSection].field ? "Enter 编辑 · Esc 关闭"
+            : pages.children[root.settingsSection] === subscriptions ? "i 导入 · e 导出 · Esc 关闭"
             : "Esc 关闭"
           font.pixelSize: Sizes.caption
           color: root.dim
@@ -1267,6 +1304,37 @@ Window {
                   : "已连接，Read Later 里有 " + root.starredCount + " 篇。改动后按 Enter 保存。"
                 font.pixelSize: Sizes.bodySmall
                 color: root.server && root.syncError ? theme.urgent : root.dim
+              }
+            }
+
+            SettingsPage {
+              id: subscriptions
+              title: "订阅"
+
+              Row {
+                spacing: 10
+
+                IconButton {
+                  text: "导入 OPML…"
+                  fontFamily: "LXGW WenKai"
+                  outlined: true
+                  onClicked: opmlDialog.open()
+                }
+
+                IconButton {
+                  text: "导出 OPML"
+                  fontFamily: "LXGW WenKai"
+                  outlined: true
+                  onClicked: root.exportOpml()
+                }
+              }
+
+              FontText {
+                width: parent.width
+                wrapMode: Text.Wrap
+                value: "导入会添加文件里还没订阅的源，文件夹保持不变。导出的文件存到「下载」文件夹。"
+                font.pixelSize: Sizes.bodySmall
+                color: root.dim
               }
             }
 
