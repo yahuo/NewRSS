@@ -8,6 +8,10 @@ import WebKit
 final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
   let webView: WKWebView
   private(set) var address: URL?
+  /// Where the page on screen comes from, which is what the bar shows. The web
+  /// view's own address already names the next page while the old one is still
+  /// up, and a page picks its own title, so neither is used for that.
+  private(set) var site: String
   private(set) var canGoBack = false
   private(set) var canGoForward = false
   private(set) var isLoading = false
@@ -23,6 +27,7 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
     #endif
     webView = WKWebView(frame: .zero, configuration: configuration)
     address = url
+    site = Self.origin(of: url)
     super.init()
     webView.allowsBackForwardNavigationGestures = true
     webView.navigationDelegate = self
@@ -47,6 +52,16 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
     } else {
       webView.reload()
     }
+  }
+
+  func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+    site = webView.url.map(Self.origin) ?? ""
+  }
+
+  private static func origin(of url: URL) -> String {
+    guard let host = url.host() else { return "" }
+    let name = url.port.map { "\(host):\($0)" } ?? host
+    return url.scheme == "https" ? name : "\(url.scheme ?? "")://\(name)"
   }
 
   private func track<Value>(_ keyPath: KeyPath<WKWebView, Value>) {
@@ -112,7 +127,7 @@ struct BrowserView: View {
           ProgressView(value: browser.progress).progressViewStyle(.linear)
         }
       }
-      .navigationTitle(site)
+      .navigationTitle(browser.site)
       .toolbar {
         #if os(macOS)
           ToolbarItemGroup(placement: .navigation) {
@@ -137,13 +152,6 @@ struct BrowserView: View {
           }
         #endif
       }
-  }
-
-  /// Where the page really comes from. A page picks its own title, so that is
-  /// not what the bar shows.
-  private var site: String {
-    guard let address = browser.address, let host = address.host() else { return "" }
-    return address.scheme == "https" ? host : "\(address.scheme ?? "")://\(host)"
   }
 
   private var close: some View {
