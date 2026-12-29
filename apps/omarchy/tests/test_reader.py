@@ -25,7 +25,8 @@ FEED = """<?xml version="1.0" encoding="UTF-8"?>
 <item><title>Video</title><link>https://www.youtube.com/watch?v=dQw4w9WgXcQ</link><guid>two</guid>
   <pubDate>Mon, 13 Nov 2023 22:13:20 GMT</pubDate><description>clip</description></item>
 <item><title>Odd link</title><link>mailto:someone@example.com</link><guid>three</guid>
-  <pubDate>Sun, 12 Nov 2023 22:13:20 GMT</pubDate><description>x</description></item>
+  <pubDate>Sun, 12 Nov 2023 22:13:20 GMT</pubDate><description>x</description>
+  <enclosure url="file:///etc/passwd" type="image/png"/></item>
 </channel></rss>"""
 
 # One transparent pixel.
@@ -211,6 +212,8 @@ class ReaderTests(unittest.TestCase):
             ],
         )
         self.assertEqual(self.ask("article", entry=odd["id"])["article"]["url"], "")
+        # A picture is only ever asked for from the web.
+        self.assertEqual(odd["image"], "")
         self.assertFalse(self.ask("article", entry=10 ** 6)["ok"])
         self.ask("read", entry=first["id"], read=True)
         self.assertEqual(self.ask("state")["feeds"][0]["unread"], 2)
