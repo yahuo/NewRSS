@@ -10,6 +10,7 @@
     <file>Picture.qml</file>
     <file>RowSurface.qml</file>
     <file>ScrollMark.qml</file>
+    <file>SettingsPage.qml</file>
     <file>SidebarRow.qml</file>
     <file>Sizes.qml</file>
   </qresource>

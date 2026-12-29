@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Layouts
 import QtQuick.Window
 import QtCore
 
@@ -51,6 +52,7 @@ Window {
     property bool noticeIsError: false
     property var prompt: null           // { title, field, done }
     property bool settingsOpen: false
+    property int settingsSection: 0
     readonly property bool modal: prompt !== null || settingsOpen
 
     // Three columns, or two with the subscriptions put away.
@@ -81,7 +83,8 @@ Window {
 
     Keys.onPressed: function(event) {
       // A text field has the keys while it is shown.
-      if (settingsOpen || (prompt !== null && prompt.field)) return
+      if (prompt !== null && prompt.field) return
+      if (settingsOpen) { settingsKey(event); return }
       event.accepted = true
       switch (event.key) {
       case Qt.Key_Escape: back(); return
@@ -392,7 +395,7 @@ Window {
           reload()
         }, function(error) {
           say(error, true)
-          if (!server) openSettings()
+          if (!server) openSettings(true)
         })
         return
       }
@@ -460,12 +463,14 @@ Window {
 
     // MARK: Settings
 
-    function openSettings() {
+    // Opens on the first section, the server. The keys are with the list of
+    // sections, or in the server's field at once when `edit` is set.
+    function openSettings(edit) {
       if (prompt) return
       settingsOpen = true
+      settingsSection = 0
       serverField.text = server
-      serverField.forceActiveFocus()
-      serverField.selectAll()
+      if (edit) editSection()
     }
 
     function closeSettings() {
@@ -473,10 +478,41 @@ Window {
       root.forceActiveFocus()
     }
 
+    function toSection(next) {
+      settingsSection = Math.max(0, Math.min(pages.count - 1, next))
+      root.forceActiveFocus()
+    }
+
+    function editSection() {
+      var field = pages.children[settingsSection].field
+      if (!field) return
+      field.forceActiveFocus()
+      field.selectAll()
+    }
+
+    // The list of sections has the keys until a section is being typed in.
+    function settingsKey(event) {
+      if (pageScope.activeFocus) return
+      event.accepted = true
+      switch (event.key) {
+      case Qt.Key_Escape: closeSettings(); return
+      case Qt.Key_Down: toSection(settingsSection + 1); return
+      case Qt.Key_Up: toSection(settingsSection - 1); return
+      case Qt.Key_Right:
+      case Qt.Key_Tab:
+      case Qt.Key_Return:
+      case Qt.Key_Enter: editSection(); return
+      }
+      if (event.text === "j") toSection(settingsSection + 1)
+      else if (event.text === "k") toSection(settingsSection - 1)
+      else if (event.text === "l") editSection()
+    }
+
     function saveServer(text) {
       ask("server", { url: text }, function(reply) {
         server = reply.url
         serverField.text = reply.url
+        if (pageScope.activeFocus) root.forceActiveFocus()
         say(reply.url ? "已保存，正在读取 Read Later…" : "已清除服务器地址")
       })
     }
@@ -941,134 +977,180 @@ Window {
 
       Rectangle {
         anchors.centerIn: parent
-        width: Math.min(parent.width - 80, 660)
-        height: settings.height + 44
+        width: Math.min(parent.width - 80, 820)
+        height: Math.max(pages.implicitHeight, sections.height + 40) + 44
         radius: theme.radius
         color: theme.background
         border.color: theme.accent
         border.width: 1
 
-        // A click on the card is not a click beside it, and the keys stay with the field.
+        // A click on the card is not a click beside it.
         MouseArea {
           anchors.fill: parent
-          onClicked: serverField.forceActiveFocus()
         }
 
+        // The sections, one row for each page on the right.
         Column {
-          id: settings
+          id: sections
           x: 22
           y: 22
-          width: parent.width - 44
-          spacing: 10
+          width: 150
+          spacing: 2
 
           FontText {
+            bottomPadding: 10
             value: "设置"
             font.pixelSize: Sizes.heading
             font.bold: true
             color: theme.foreground
           }
 
-          FontText {
-            topPadding: 6
-            value: "NewRSS 服务器地址"
-            font.pixelSize: Sizes.subtitle
-            color: theme.foreground
-          }
+          Repeater {
+            model: pages.count
 
-          InputField {
-            id: serverField
-            width: parent.width
-            font.family: root.latin
-            font.pixelSize: Sizes.subtitle
-            onAccepted: root.saveServer(text)
-            Keys.onEscapePressed: root.closeSettings()
-          }
+            RowSurface {
+              id: section
+              required property int index
 
-          FontText {
-            width: parent.width
-            wrapMode: Text.Wrap
-            value: !root.server ? "收藏的文章存进这台 NewRSS 的 Read Later，所有设备看到的是同一份。填好后按 Enter 保存。"
-              : root.syncError ? root.syncError
-              : "已连接，Read Later 里有 " + root.starredCount + " 篇。改动后按 Enter 保存。"
-            font.pixelSize: Sizes.bodySmall
-            color: root.server && root.syncError ? theme.urgent : root.dim
-          }
+              width: sections.width
+              height: Sizes.row
+              hasCursor: index === root.settingsSection && !pageScope.activeFocus
+              current: index === root.settingsSection && pageScope.activeFocus
 
-          Rectangle {
-            width: parent.width
-            height: 13
-            color: "transparent"
+              FontText {
+                x: 10
+                anchors.verticalCenter: parent.verticalCenter
+                value: pages.children[section.index].title
+                font.pixelSize: Sizes.subtitle
+              }
 
-            Rectangle {
-              anchors.bottom: parent.bottom
-              width: parent.width
-              height: 1
-              color: root.rule
+              MouseArea {
+                anchors.fill: parent
+                onClicked: root.toSection(section.index)
+              }
             }
           }
+        }
 
-          FontText {
-            value: "快捷键"
-            font.pixelSize: Sizes.subtitle
-            color: theme.foreground
-          }
+        FontText {
+          x: 22
+          anchors.bottom: parent.bottom
+          anchors.bottomMargin: 22
+          value: pageScope.activeFocus ? "Esc 返回"
+            : pages.children[root.settingsSection].field ? "Enter 编辑 · Esc 关闭"
+            : "Esc 关闭"
+          font.pixelSize: Sizes.caption
+          color: root.dim
+        }
 
-          Grid {
-            columns: 2
-            columnSpacing: 28
-            rowSpacing: 16
+        Rectangle {
+          x: sections.x + sections.width + 16
+          y: 22
+          width: 1
+          height: parent.height - 44
+          color: root.rule
+        }
 
-            Repeater {
-              model: root.shortcuts
+        // The chosen section. While the focus is in here its field has the
+        // keys; Esc and Tab give them back to the list of sections.
+        FocusScope {
+          id: pageScope
+          x: sections.x + sections.width + 39
+          y: 22
+          width: parent.width - x - 22
+          height: pages.implicitHeight
 
-              Column {
-                id: group
-                required property var modelData
+          Keys.onEscapePressed: root.forceActiveFocus()
+          Keys.onTabPressed: root.forceActiveFocus()
 
-                width: (settings.width - 28) / 2
-                spacing: 4
+          // As tall as its tallest page, so the card keeps its size from one
+          // section to the next. A new section is one more page in here.
+          StackLayout {
+            id: pages
+            width: parent.width
+            currentIndex: root.settingsSection
 
-                FontText {
-                  value: group.modelData.title
-                  font.pixelSize: Sizes.bodySmall
-                  color: root.dim
-                }
+            SettingsPage {
+              title: "服务器"
+              field: serverField
+
+              FontText {
+                value: "NewRSS 服务器地址"
+                font.pixelSize: Sizes.subtitle
+              }
+
+              InputField {
+                id: serverField
+                width: parent.width
+                font.family: root.latin
+                font.pixelSize: Sizes.subtitle
+                onAccepted: root.saveServer(text)
+              }
+
+              FontText {
+                width: parent.width
+                wrapMode: Text.Wrap
+                value: !root.server ? "收藏的文章存进这台 NewRSS 的 Read Later，所有设备看到的是同一份。填好后按 Enter 保存。"
+                  : root.syncError ? root.syncError
+                  : "已连接，Read Later 里有 " + root.starredCount + " 篇。改动后按 Enter 保存。"
+                font.pixelSize: Sizes.bodySmall
+                color: root.server && root.syncError ? theme.urgent : root.dim
+              }
+            }
+
+            SettingsPage {
+              title: "快捷键"
+
+              Grid {
+                columns: 2
+                columnSpacing: 28
+                rowSpacing: 16
 
                 Repeater {
-                  model: group.modelData.keys
+                  model: root.shortcuts
 
-                  Item {
-                    id: shortcut
+                  Column {
+                    id: group
                     required property var modelData
 
-                    width: group.width
-                    height: what.height
+                    width: (pages.width - 28) / 2
+                    spacing: 4
 
                     FontText {
-                      value: shortcut.modelData[0]
-                      font.pixelSize: Sizes.body
-                      color: theme.accent
+                      value: group.modelData.title
+                      font.pixelSize: Sizes.bodySmall
+                      color: root.dim
                     }
 
-                    FontText {
-                      id: what
-                      x: 84
-                      width: parent.width - x
-                      value: shortcut.modelData[1]
-                      font.pixelSize: Sizes.body
-                      color: theme.foreground
+                    Repeater {
+                      model: group.modelData.keys
+
+                      Item {
+                        id: shortcut
+                        required property var modelData
+
+                        width: group.width
+                        height: what.height
+
+                        FontText {
+                          value: shortcut.modelData[0]
+                          font.pixelSize: Sizes.body
+                          color: theme.accent
+                        }
+
+                        FontText {
+                          id: what
+                          x: 84
+                          width: parent.width - x
+                          value: shortcut.modelData[1]
+                          font.pixelSize: Sizes.body
+                        }
+                      }
                     }
                   }
                 }
               }
             }
-          }
-
-          FontText {
-            topPadding: 4
-            value: "Esc 关闭"
-            font.pixelSize: Sizes.caption
-            color: root.dim
           }
         }
       }
