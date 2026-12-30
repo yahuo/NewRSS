@@ -10,6 +10,21 @@ struct SidebarView: View {
   @State private var editing: Edit?
   @State private var text = ""
   @State private var deleting: Feed?
+  @State private var pendingFolderOrder: [String]?
+  @State private var reorderTicket: UInt64 = 0
+  @State private var listSyncToken = 0
+
+  private enum FolderSectionItem: Identifiable, Hashable {
+    case folder(String)
+    case feed(Feed)
+
+    var id: Scope {
+      switch self {
+      case .folder(let name): .folder(name)
+      case .feed(let feed): .feed(feed.id)
+      }
+    }
+  }
 
   /// What the name prompt is editing.
   private enum Edit {
@@ -26,7 +41,31 @@ struct SidebarView: View {
     }
   }
 
+  private var displayedFolders: [String] {
+    guard let pending = pendingFolderOrder,
+      pending.count == store.folders.count,
+      Set(pending) == Set(store.folders)
+    else {
+      return store.folders
+    }
+    return pending
+  }
+
+  private var folderSectionItems: [FolderSectionItem] {
+    var items: [FolderSectionItem] = []
+    for folder in displayedFolders {
+      items.append(.folder(folder))
+      if !collapsed.contains(folder) {
+        for feed in store.feeds(inFolder: folder) {
+          items.append(.feed(feed))
+        }
+      }
+    }
+    return items
+  }
+
   var body: some View {
+    let items = folderSectionItems
     List(selection: $selection) {
       Label {
         HStack(spacing: 4) {
@@ -59,14 +98,20 @@ struct SidebarView: View {
       .badge(count: store.starredCount)
       .tag(Scope.starred)
 
-      ForEach(store.folders, id: \.self) { folder in
-        folderRow(folder)
-        if !collapsed.contains(folder) {
-          ForEach(store.feeds(inFolder: folder)) { feed in
-            feedRow(feed).padding(.leading, 18)
-          }
+      ForEach(items) { item in
+        switch item {
+        case .folder(let folder):
+          folderRow(folder)
+        case .feed(let feed):
+          feedRow(feed)
+            .padding(.leading, 18)
+            .moveDisabled(true)
         }
       }
+      .onMove { source, destination in
+        moveFolder(in: items, from: source, to: destination)
+      }
+      .id(listSyncToken)
       ForEach(store.feeds(inFolder: "")) { feed in
         feedRow(feed)
       }
@@ -118,6 +163,40 @@ struct SidebarView: View {
     }
   }
 
+  private func moveFolder(in items: [FolderSectionItem], from source: IndexSet, to destination: Int) {
+    guard let fromIndex = source.first, items.indices.contains(fromIndex),
+      case .folder(let movedFolder) = items[fromIndex]
+    else { return }
+    let clampedDestination = min(max(destination, 0), items.count)
+    let foldersBefore = items.prefix(clampedDestination).reduce(into: 0) { count, item in
+      if case .folder(let name) = item, name != movedFolder {
+        count += 1
+      }
+    }
+    let current = displayedFolders
+    var next = current
+    guard next.contains(movedFolder) else { return }
+    next.removeAll { $0 == movedFolder }
+    next.insert(movedFolder, at: min(foldersBefore, next.count))
+    guard next != current else {
+      // If UIKit visually moved an expanded folder row among its own child feeds without
+      // changing folder order, resync the ForEach so the row returns above its children.
+      if clampedDestination != fromIndex && clampedDestination != fromIndex + 1 {
+        listSyncToken &+= 1
+      }
+      return
+    }
+    pendingFolderOrder = next
+    reorderTicket &+= 1
+    let ticket = reorderTicket
+    Task {
+      await store.reorderFolders(next)
+      if reorderTicket == ticket {
+        pendingFolderOrder = nil
+      }
+    }
+  }
+
   private func folderRow(_ folder: String) -> some View {
     HStack(spacing: 6) {
       Button {
@@ -132,9 +211,16 @@ struct SidebarView: View {
       .buttonStyle(.borderless)
       .accessibilityLabel(LocalizedStringKey(collapsed.contains(folder) ? "展开文件夹" : "折叠文件夹"))
       Label(folder, systemImage: "folder")
+      Spacer(minLength: 0)
     }
+    .contentShape(Rectangle())
     .badge(count: store.unreadCount(inFolder: folder))
     .tag(Scope.folder(folder))
+    #if os(iOS)
+      .onDrag {
+        NSItemProvider(object: folder as NSString)
+      }
+    #endif
     .contextMenu {
       Button("重命名…") {
         text = folder

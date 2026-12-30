@@ -54,6 +54,8 @@ public final class ReaderStore {
   private var activeHostedMutations = 0
   /// Serializes hosted subscription syncs and mutations so earlier GETs cannot overwrite later edits.
   private var subscriptionQueueTail: Task<Void, Never>?
+  /// Persisted custom/hosted folder order; `nil` means default name order.
+  private var savedFolderOrder: [String]?
   /// Newly added feed ids waiting to be fetched if a refresh was already running.
   private var pendingFetchIDs: Set<Int64> = []
   /// How often a save is looked at, and how many times before giving up.
@@ -73,6 +75,7 @@ public final class ReaderStore {
       path: databasePath, locale: InterfaceLanguage.system.locale(preferredLanguages: preferredLanguages()))
     self.fetcher = fetcher
     feeds = try database.feeds()
+    savedFolderOrder = try database.folderOrder()
     entries = try database.entries(scope: scope, unreadOnly: unreadOnly)
     icons = try database.icons()
     server = try database.setting("server")
@@ -97,7 +100,7 @@ public final class ReaderStore {
   // MARK: Derived
 
   public var folders: [String] {
-    Set(feeds.map(\.folder)).subtracting([""]).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    FolderOrder.ordered(from: feeds, saved: savedFolderOrder)
   }
 
   public var totalUnread: Int { feeds.reduce(0) { $0 + $1.unreadCount } }
@@ -477,15 +480,17 @@ public final class ReaderStore {
 
   @discardableResult
   private func applyHostedList(
-    _ items: [HostedSubscription], settingURL: String? = nil, preferredScope: Scope? = nil,
+    _ list: HostedSubscriptionList, settingURL: String? = nil, preferredScope: Scope? = nil,
     keepingRead: Bool = true
   ) throws -> (insertedIDs: [Int64], deletedIDs: [Int64]) {
     let previousFeeds = feeds
     let previousScope = scope
 
-    let (insertedIDs, deletedIDs) = try database.syncHostedSubscriptions(items, settingURL: settingURL)
+    let (insertedIDs, deletedIDs, nextOrder) = try database.syncHostedSubscriptions(
+      list.subscriptions, folders: list.folders, settingURL: settingURL)
     for id in deletedIDs { icons[id] = nil }
     feeds = try database.feeds()
+    savedFolderOrder = nextOrder
 
     let nextScope: Scope
     if let preferredScope, isScopeValid(preferredScope) {
@@ -550,6 +555,7 @@ public final class ReaderStore {
         else { throw ReaderError.alreadySubscribed }
         try store(fetched, feedID: id)
         feeds = try database.feeds()
+        savedFolderOrder = try database.folderOrder()
         scope = .feed(id)
         reloadEntries()
         Task { await loadMissingIcons() }
@@ -574,7 +580,7 @@ public final class ReaderStore {
         guard self.subscriptionEpoch == startEpoch else { return }
         self.subscriptionMutationGen &+= 1
         self.subscriptionsSyncError = nil
-        let (insertedIDs, _) = try self.applyHostedList(reply.subscriptions)
+        let (insertedIDs, _) = try self.applyHostedList(reply.list)
         guard reply.added > 0 else { throw ReaderError.alreadySubscribed }
         let targetID = self.feeds.first { $0.url == fetched.url }?.id ?? insertedIDs.first
         if let id = targetID {
@@ -600,7 +606,7 @@ public final class ReaderStore {
         self.subscriptionMutationGen &+= 1
         self.subscriptionsSyncError = nil
         let (insertedIDs, _) = try self.applyHostedList(
-          reply.subscriptions, preferredScope: reply.added > 0 ? .all : nil)
+          reply.list, preferredScope: reply.added > 0 ? .all : nil)
         guard reply.added > 0 else { throw ReaderError.alreadySubscribed }
         self.scope = .all
         self.reloadEntries()
@@ -646,6 +652,7 @@ public final class ReaderStore {
       attempt {
         try database.moveFeed(id: feed.id, folder: folder)
         feeds = try database.feeds()
+        savedFolderOrder = try database.folderOrder()
       }
       return
     }
@@ -674,6 +681,7 @@ public final class ReaderStore {
       attempt {
         try database.renameFolder(folder, to: name)
         feeds = try database.feeds()
+        savedFolderOrder = try database.folderOrder()
         if scope == .folder(folder) { scope = .folder(name) }
       }
       return
@@ -698,12 +706,38 @@ public final class ReaderStore {
     }
   }
 
+  public func reorderFolders(_ orderedFolders: [String]) async {
+    if subscriptionURL.isEmpty {
+      attempt {
+        savedFolderOrder = try database.setFolderOrder(orderedFolders)
+      }
+      return
+    }
+    let startEpoch = subscriptionEpoch
+    do {
+      try await runSerializedMutation {
+        guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return }
+        let target = FolderOrder.normalized(orderedFolders, current: self.folders)
+        guard !target.isEmpty else { return }
+        let base = HostedSubscriptions.apiBase(for: self.subscriptionURL)
+        let updated = try await self.fetcher.updateHostedFolderOrder(target, base: base)
+        guard self.subscriptionEpoch == startEpoch else { return }
+        self.subscriptionMutationGen &+= 1
+        self.subscriptionsSyncError = nil
+        _ = try self.applyHostedList(updated)
+      }
+    } catch {
+      if subscriptionEpoch == startEpoch { fail(error) }
+    }
+  }
+
   public func delete(_ feed: Feed) async {
     if subscriptionURL.isEmpty {
       attempt {
         try database.deleteFeed(id: feed.id)
         icons[feed.id] = nil
         feeds = try database.feeds()
+        savedFolderOrder = try database.folderOrder()
         if scope == .feed(feed.id) || (scope == .folder(feed.folder) && !folders.contains(feed.folder)) {
           scope = .all
         }
@@ -745,7 +779,7 @@ public final class ReaderStore {
       guard self.subscriptionEpoch == startEpoch else { return 0 }
       self.subscriptionMutationGen &+= 1
       self.subscriptionsSyncError = nil
-      _ = try self.applyHostedList(reply.subscriptions)
+      _ = try self.applyHostedList(reply.list)
       return reply.added
     }
   }
@@ -767,20 +801,20 @@ public final class ReaderStore {
   }
 
   private func add(_ list: [OPMLFeed], defaultFolder: String) throws -> Int {
-    var added = 0
-    for feed in list {
-      guard let url = try? FeedFetcher.normalize(feed.url) else { continue }
-      let inserted = try database.insertFeed(
-        url: url.absoluteString, title: feed.title, siteURL: nil,
-        folder: feed.folder.isEmpty ? defaultFolder : feed.folder)
-      if inserted != nil { added += 1 }
+    let items = list.compactMap { feed -> (url: String, title: String, siteURL: String?, folder: String)? in
+      guard let url = try? FeedFetcher.normalize(feed.url) else { return nil }
+      let folder = (feed.folder.isEmpty ? defaultFolder : feed.folder)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      return (url.absoluteString, feed.title, nil, folder)
     }
+    let added = try database.insertFeeds(items)
     feeds = try database.feeds()
+    savedFolderOrder = try database.folderOrder()
     return added
   }
 
   public func exportOPML() -> Data {
-    OPML.export(feeds)
+    OPML.export(feeds, folderOrder: folders)
   }
 
   // MARK: Refresh
