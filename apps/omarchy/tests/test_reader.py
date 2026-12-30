@@ -159,6 +159,10 @@ class Server:
 
 class ReaderTests(unittest.TestCase):
     def setUp(self):
+        self._saved_env = {k: os.environ.get(k) for k in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE")}
+        for key in self._saved_env:
+            os.environ.pop(key, None)
+        os.environ["LANG"] = "zh_CN.UTF-8"
         self.folder = tempfile.TemporaryDirectory()
         self.server = Server()
         self.messages = []
@@ -181,6 +185,11 @@ class ReaderTests(unittest.TestCase):
         self.server.close()
         self.reader.store.db.close()
         self.folder.cleanup()
+        for key, value in self._saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
     def ask(self, command, **arguments):
         self.reader.handle(dict(arguments, id=1, cmd=command))

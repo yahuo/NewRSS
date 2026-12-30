@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urljoin, urlsplit
 
+import i18n
 from feedparse import (
     NotAFeed,
     attribute,
@@ -29,9 +30,14 @@ ICON_LIMIT = 1024 * 1024
 class FetchError(Exception):
     """`status` is set when the server answered, as opposed to not being reached."""
 
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, key=None):
         super().__init__(message)
         self.status = status
+        self.key = key
+
+
+def _error(key):
+    return FetchError(i18n.t("en", key), key=key)
 
 
 # Only web addresses: the stock opener would also follow a redirect to ftp:
@@ -70,14 +76,14 @@ def normalize(text):
     if "://" not in text:
         text = "https://" + text
     if not is_web(text) or " " in text:
-        raise FetchError("地址无效")
+        raise _error("error.invalid_url")
     return text
 
 
 def get(url, etag=None, modified=None, accept=ACCEPT, limit=LIMIT):
     """(final address, headers, body), or None when the server says nothing changed."""
     if not is_web(url):
-        raise FetchError("地址无效")
+        raise _error("error.invalid_url")
     headers = {"User-Agent": USER_AGENT, "Accept": accept}
     if etag:
         headers["If-None-Match"] = etag
@@ -91,7 +97,8 @@ def get(url, etag=None, modified=None, accept=ACCEPT, limit=LIMIT):
             return None
         raise FetchError("HTTP %d" % error.code, error.code) from None
     except (OSError, ValueError) as error:
-        raise FetchError(str(getattr(error, "reason", None) or error) or "网络错误") from None
+        reason = str(getattr(error, "reason", None) or error)
+        raise (FetchError(reason) if reason else _error("error.network")) from None
 
 
 def call(method, url, payload=None, token=None, timeout=TIMEOUT):
@@ -99,7 +106,7 @@ def call(method, url, payload=None, token=None, timeout=TIMEOUT):
     its answer. `token` is sent as the bearer of the request, and not again
     to an address the server redirects to."""
     if not is_web(url):
-        raise FetchError("地址无效")
+        raise _error("error.invalid_url")
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     data = None
     if payload is not None:
@@ -114,16 +121,17 @@ def call(method, url, payload=None, token=None, timeout=TIMEOUT):
     except urllib.error.HTTPError as error:
         raise FetchError("HTTP %d" % error.code, error.code) from None
     except OSError as error:
-        raise FetchError(str(getattr(error, "reason", None) or error) or "网络错误") from None
+        reason = str(getattr(error, "reason", None) or error)
+        raise (FetchError(reason) if reason else _error("error.network")) from None
     except ValueError:
         # Not in the error's own words: they quote a header that cannot be sent, the token in it.
-        raise FetchError("API Key 里有无法发送的字符" if token else "地址无效") from None
+        raise _error("error.invalid_api_key" if token else "error.invalid_url") from None
     try:
         answer = json.loads(body)
     except ValueError:
         answer = None
     if not isinstance(answer, dict):
-        raise FetchError("服务器的回复无效")
+        raise _error("error.invalid_response")
     return answer
 
 
@@ -140,7 +148,7 @@ def refresh(url, etag, modified):
     try:
         return _fetched(url, response)
     except NotAFeed:
-        raise FetchError("不是有效的订阅源") from None
+        raise _error("error.invalid_feed") from None
 
 
 def discover(page_url, page):
@@ -169,7 +177,7 @@ def subscribe(text):
         with open(path, "rb") as file:
             feeds = parse_opml(file.read(LIMIT))
         if not feeds:
-            raise FetchError("这个文件不是 OPML 订阅列表")
+            raise _error("error.invalid_opml")
         return {"list": feeds}
     url = normalize(text)
     url = youtube_feed_url(url) or url
@@ -184,11 +192,11 @@ def subscribe(text):
         return {"list": feeds}
     found = discover(final, body.decode("utf-8", "replace"))
     if not found:
-        raise FetchError("没有找到订阅源")
+        raise _error("error.feed_not_found")
     try:
         return {"feed": _fetched(found, get(found))}
     except NotAFeed:
-        raise FetchError("没有找到订阅源") from None
+        raise _error("error.feed_not_found") from None
 
 
 # MARK: Site logos

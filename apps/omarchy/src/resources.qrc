@@ -5,14 +5,17 @@
     <file>ArticlePane.qml</file>
     <file>EntryRow.qml</file>
     <file>FontText.qml</file>
+    <file>I18n.qml</file>
     <file>IconButton.qml</file>
     <file>InputField.qml</file>
     <file>Picture.qml</file>
     <file>RowSurface.qml</file>
     <file>ScrollMark.qml</file>
+    <file>SelectBox.qml</file>
     <file>SettingsPage.qml</file>
     <file>SidebarRow.qml</file>
     <file>Sizes.qml</file>
+    <file>Strings.js</file>
     <file>VideoPlayer.qml</file>
     <file alias="SubtitleHook.js">../../apple/NewRSS/Subtitles/SubtitleHook.js</file>
     <file alias="Subtitles.js">../../apple/NewRSS/Subtitles/Subtitles.js</file>

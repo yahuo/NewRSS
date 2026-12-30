@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import quote, urlsplit
 
 import article
+import i18n
 import languages
 import net
 import translation
@@ -50,15 +51,32 @@ class Reader:
         self.opener = opener
         self.emit = emit
 
+    def _ui_language(self):
+        value = self.store.setting("ui.language")
+        return value if languages.is_ui_supported(value) else ""
+
+    def _resolved_ui_language(self):
+        with self.lock:
+            saved = self._ui_language()
+        return languages.resolve_ui(saved)
+
+    def _t(self, key, lang=None, **params):
+        return i18n.t(self._resolved_ui_language() if lang is None else lang, key, **params)
+
+    def _error_text(self, error, lang=None):
+        if isinstance(error, net.FetchError) and error.key:
+            return self._t(error.key, lang)
+        return str(error)
+
     def handle(self, request):
         reply = {"id": request.get("id"), "ok": True}
         try:
             command = getattr(self, "cmd_" + str(request.get("cmd")), None)
             if command is None:
-                raise Failure("未知命令")
+                raise Failure(self._t("error.unknown_command"))
             reply.update(command(request) or {})
         except (Failure, net.FetchError) as error:
-            reply = {"id": request.get("id"), "ok": False, "error": str(error)}
+            reply = {"id": request.get("id"), "ok": False, "error": self._error_text(error)}
         except Exception as error:  # a broken request must not take the window's backend down
             reply = {"id": request.get("id"), "ok": False, "error": "%s: %s" % (type(error).__name__, error)}
         self.emit(reply)
@@ -74,12 +92,16 @@ class Reader:
             ai = self._ai()
             bilingual = self.store.setting("subtitles.bilingual") == "1"
             subtitle_language = self._subtitle_language()
+            ui_language = self._ui_language()
         for feed in feeds:
             feed["icon"] = self._icon_file(icons.get(feed["id"]))
+        system_ui_language = languages.system_ui_language()
         return {
             "feeds": feeds, "starred": starred, "server": server, "sync_error": self.sync_error, "ai": ai,
             "bilingual": bilingual, "subtitle_language": subtitle_language,
             "system_language": languages.system_language(), "subtitle_languages": languages.choices(),
+            "ui_language": ui_language, "system_ui_language": system_ui_language,
+            "resolved_ui_language": ui_language or system_ui_language, "ui_languages": languages.ui_choices(),
         }
 
     def _icon_file(self, icon):
@@ -112,11 +134,18 @@ class Reader:
             entry = self.store.entry(request.get("entry"))
             saved = self.store.saved()
             server = self.store.setting("server")
+            ui_lang = languages.resolve_ui(self._ui_language())
         if entry is None:
-            raise Failure("文章不存在")
+            raise Failure(self._t("error.article_not_found", ui_lang))
         content_html = entry.pop("content_html")
-        blocks = article.blocks(content_html, entry["url"])
-        text = "" if entry["id"] < 0 and content_html == _read_later_fallback(server, -entry["id"]) else article.plain_text(content_html)
+        is_fallback = entry["id"] < 0 and content_html == _read_later_fallback(server, -entry["id"])
+        display_html = (
+            _read_later_fallback(server, -entry["id"], self._t("article.read_on_newrss", ui_lang))
+            if is_fallback
+            else content_html
+        )
+        blocks = article.blocks(display_html, entry["url"])
+        text = "" if is_fallback else article.plain_text(content_html)
         image = entry["image"] if net.is_web(entry["image"]) else ""
         # The feed's own picture leads the article unless the text already shows pictures.
         if not entry["video"] and any(block["type"] == "image" for block in blocks):
@@ -145,14 +174,14 @@ class Reader:
                 entry = self.store.entry(request.get("entry")) or {}
             url = entry.get("url")
         if not net.is_web(url):
-            raise Failure("没有可以打开的地址")
+            raise Failure(self._t("error.no_openable_url"))
         try:
             subprocess.Popen(
                 [self.opener, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
         except OSError as error:
-            raise Failure("无法打开：%s" % error) from None
+            raise Failure(self._t("error.open_failed", error=error)) from None
 
     def cmd_picture(self, request):
         """A picture the window failed to show, as a file it can draw: one it
@@ -160,14 +189,14 @@ class Reader:
         fetched here."""
         url = request.get("url")
         if not net.is_web(url):
-            raise Failure("地址无效")
+            raise Failure(self._t("error.invalid_url"))
         path = os.path.join(self.picture_dir, hashlib.sha256(url.encode("utf-8")).hexdigest()[:40])
         if os.path.exists(path):
             os.utime(path)
             return {"path": path}
         data = net.drawable(net.get(url, accept="image/*")[2])
         if not data:
-            raise Failure("无法显示这张图片")
+            raise Failure(self._t("error.unreadable_image"))
         part = "%s.%d" % (path, threading.get_ident())
         with open(part, "wb") as file:
             file.write(data)
@@ -200,13 +229,13 @@ class Reader:
             server = self.store.setting("server")
             saved = self.store.saved()
         if entry is None:
-            raise Failure("文章不存在")
+            raise Failure(self._t("error.article_not_found"))
         if not server:
-            raise Failure("先在设置里填写 NewRSS 服务器地址")
+            raise Failure(self._t("error.no_server"))
         url = _address(entry["url"])
         if not request.get("starred"):
             if url not in saved:
-                raise Failure("还在收藏中，稍后再试" if url in self.saving else "这篇文章不在 Read Later 里")
+                raise Failure(self._t("error.still_saving" if url in self.saving else "error.not_in_read_later"))
             try:
                 net.call("DELETE", "%s/api/read-later/items/%d" % (server, saved[url]))
             except net.FetchError as error:
@@ -216,14 +245,14 @@ class Reader:
                 self.store.forget_saved(saved[url])
             return
         if entry["video"]:
-            raise Failure("Read Later 存不了视频")
+            raise Failure(self._t("error.cannot_star_video"))
         if not net.is_web(url):
-            raise Failure("这篇文章没有可以收藏的地址")
+            raise Failure(self._t("error.no_star_url"))
         if url in saved or url in self.saving:
             return
         job = net.call("POST", server + "/api/read-later/jobs", {"url": url}).get("jobId")
         if not isinstance(job, str):
-            raise net.FetchError("服务器的回复无效")
+            raise net.FetchError(i18n.t("en", "error.invalid_response"), key="error.invalid_response")
         self.saving.add(url)
         threading.Thread(target=self._await_saved, args=(server, job, url), daemon=True).start()
 
@@ -235,15 +264,15 @@ class Reader:
                 time.sleep(self.POLL)
                 answer = net.call("GET", "%s/api/read-later/jobs/%s" % (server, quote(job, safe="")))
                 if answer.get("status") == "failed":
-                    error = str(answer.get("error") or "服务器没有说明原因")
+                    error = str(answer.get("error") or self._t("error.server_no_reason"))
                 if answer.get("status") in ("done", "failed"):
                     break
         except net.FetchError as failure:
-            error = str(failure)
+            error = self._error_text(failure)
         self.sync()
         self.saving.discard(url)
         if error:
-            self.emit({"event": "notice", "text": "收藏失败：%s" % error})
+            self.emit({"event": "notice", "text": self._t("error.star_failed", error=error)})
         self.emit({"event": "changed"})
 
     def cmd_server(self, request):
@@ -252,7 +281,7 @@ class Reader:
         if url and "://" not in url:
             url = "http://" + url
         if url and (not net.is_web(url) or " " in url):
-            raise Failure("地址无效")
+            raise Failure(self._t("error.invalid_url"))
         with self.lock:
             if url != self.store.setting("server"):
                 self.store.set_setting("server", url)
@@ -285,7 +314,7 @@ class Reader:
                     self._store_saved(*changed)
             self.sync_error = ""
         except net.FetchError as error:
-            self.sync_error = "读不到 Read Later：%s" % error
+            self.sync_error = self._t("error.read_later_sync", error=self._error_text(error))
         self.emit({"event": "changed"})
 
     def _store_saved(self, items, feed, etag):
@@ -324,7 +353,7 @@ class Reader:
             page = net.call("GET", "%s/api/read-later/items?limit=100&offset=%d" % (server, len(listed)))
             items = page.get("items")
             if not isinstance(items, list):
-                raise net.FetchError("服务器的回复无效")
+                raise net.FetchError(i18n.t("en", "error.invalid_response"), key="error.invalid_response")
             listed += items
             if not items or len(listed) >= page.get("total", 0):
                 break
@@ -367,9 +396,9 @@ class Reader:
         ai["base_url"] = ai["base_url"].rstrip("/")
         if ai["base_url"]:
             if not net.is_web(ai["base_url"]) or " " in ai["base_url"]:
-                raise Failure("地址无效")
+                raise Failure(self._t("error.invalid_url"))
             if not ai["model"]:
-                raise Failure("还没有填写模型名")
+                raise Failure(self._t("error.no_model"))
         with self.lock:
             for name, value in ai.items():
                 self.store.set_setting("ai." + name.replace("_", "-"), value)
@@ -396,10 +425,24 @@ class Reader:
         """Sets the target language for translated subtitles; empty follows the system."""
         value = request.get("value")
         if not isinstance(value, str) or (value != "" and not languages.is_supported(value)):
-            raise Failure("不支持的语言")
+            raise Failure(self._t("error.unsupported_language"))
         with self.lock:
             self.store.set_setting("subtitles.language", value)
         return {"subtitle_language": value}
+
+    def cmd_ui_language(self, request):
+        """Sets the interface language; empty follows the system."""
+        value = request.get("value")
+        if not isinstance(value, str) or (value != "" and not languages.is_ui_supported(value)):
+            raise Failure(self._t("error.unsupported_language"))
+        with self.lock:
+            self.store.set_setting("ui.language", value)
+        system_ui_language = languages.system_ui_language()
+        return {
+            "ui_language": value,
+            "system_ui_language": system_ui_language,
+            "resolved_ui_language": value or system_ui_language,
+        }
 
     def cmd_translate(self, request):
         """Translations for sentences of a video's subtitles, by their ids."""
@@ -407,11 +450,11 @@ class Reader:
             ai = self._ai()
             saved = self._subtitle_language()
         if not ai["base_url"]:
-            raise Failure("还没有设置 AI 模型")
+            raise Failure(self._t("error.no_ai_model"))
         requested = request.get("language")
         if requested is not None:
             if not languages.is_supported(requested):
-                raise Failure("不支持的语言")
+                raise Failure(self._t("error.unsupported_language"))
             target = requested
         else:
             target = languages.resolve(saved)
@@ -431,9 +474,10 @@ class Reader:
                 feed_id = self.store.insert_feed(
                     fetched["url"], feed["title"] or urlsplit(fetched["url"]).hostname, feed["site_url"], folder
                 )
-                if feed_id is None:
-                    raise Failure("已经订阅过了")
-                self._store(fetched, feed_id)
+                if feed_id is not None:
+                    self._store(fetched, feed_id)
+            if feed_id is None:
+                raise Failure(self._t("error.already_subscribed"))
             threading.Thread(target=self._load_icons, daemon=True).start()
             return {"feed": feed_id}
         added = 0
@@ -446,7 +490,7 @@ class Reader:
                 if self.store.insert_feed(url, feed["title"], None, feed["folder"] or folder) is not None:
                     added += 1
         if not added:
-            raise Failure("已经订阅过了")
+            raise Failure(self._t("error.already_subscribed"))
         # The new feeds have no entries until they are fetched.
         threading.Thread(target=self.refresh, kwargs={"older_than": 0, "wait": True}, daemon=True).start()
         return {"added": added}
@@ -505,9 +549,10 @@ class Reader:
             with ThreadPoolExecutor(6) as pool:
                 for done in as_completed([pool.submit(self._fetch, state) for state in states]):
                     state, result = done.result()
+                    error_text = (self._error_text(result) or type(result).__name__) if isinstance(result, Exception) else None
                     with self.lock:
-                        if isinstance(result, Exception):
-                            self.store.record_error(state["id"], str(result) or type(result).__name__)
+                        if error_text is not None:
+                            self.store.record_error(state["id"], error_text)
                         elif result is None:
                             self.store.record_not_modified(state["id"])
                         else:
@@ -561,8 +606,8 @@ class Reader:
             return None
 
 
-def _read_later_fallback(server, number):
-    return '<p><a href="%s/articles/%d">在 NewRSS 上阅读全文</a></p>' % (escape(server), number)
+def _read_later_fallback(server, number, label="在 NewRSS 上阅读全文"):
+    return '<p><a href="%s/articles/%d">%s</a></p>' % (escape(server), number, escape(label))
 
 
 def _address(url):

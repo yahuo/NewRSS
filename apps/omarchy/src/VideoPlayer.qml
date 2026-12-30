@@ -29,6 +29,7 @@ WebEngineView {
   // rings; ringing is all a message on the console is taken for.
   function bridge() {
     var lang = validLanguage(subtitleLanguage)
+    var failureFormat = I18n.t("subtitles.failure_format")
     return "(() => {"
       + "const waiting = new Map(), queue = [];"
       + "let last = 0;"
@@ -44,7 +45,7 @@ WebEngineView {
       + "  waiting.set(++last, { resolve, reject });"
       + "  queue.push({ id: last, items });"
       + "  console.log('newrss-subtitles');"
-      + "}), " + bilingual + ", " + JSON.stringify(lang) + ");"
+      + "}), " + bilingual + ", " + JSON.stringify(lang) + ", " + JSON.stringify(failureFormat) + ");"
       + "})();"
   }
 
