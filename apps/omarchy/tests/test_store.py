@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import sys
 import tempfile
 import time
@@ -173,6 +174,113 @@ class StoreTests(unittest.TestCase):
             {row["url"] for row in self.store.feeds()},
             {"https://example.com/feed", "https://new.example/feed?a=1&b=2"},
         )
+
+    def test_folder_order_defaults_and_local_rules(self):
+        self.store.insert_feed("https://example.com/f1", "F1", None, "Folder 10")
+        self.store.insert_feed("https://example.com/f2", "F2", None, "Folder 2")
+        self.store.insert_feed("https://example.com/f3", "F3", None, "Alpha")
+        self.store.insert_feed("https://example.com/f4", "F4", None, "")
+        # Default order before customization: sorted by name (natural order).
+        self.assertEqual(self.store.folders(), ["Alpha", "Folder 2", "Folder 10", "TECH"])
+
+        # Custom order persists and new folders append to the end.
+        self.assertEqual(
+            self.store.set_folder_order(["TECH", "Folder 10", "Alpha", "Folder 2"]),
+            ["TECH", "Folder 10", "Alpha", "Folder 2"],
+        )
+        new_id = self.store.insert_feed("https://example.com/f5", "F5", None, "AAA")
+        self.assertEqual(self.store.folders(), ["TECH", "Folder 10", "Alpha", "Folder 2", "AAA"])
+
+        # Renaming a folder to a new name keeps its position.
+        self.store.rename_folder("Folder 10", "Beta")
+        self.assertEqual(self.store.folders(), ["TECH", "Beta", "Alpha", "Folder 2", "AAA"])
+
+        # Renaming a folder to an existing name merges and keeps the existing folder's position.
+        self.store.rename_folder("TECH", "Folder 2")
+        self.assertEqual(self.store.folders(), ["Beta", "Alpha", "Folder 2", "AAA"])
+
+        # Emptying a folder via move or delete removes its saved position; recreating appends at end.
+        self.store.move_feed(new_id, "")
+        self.assertEqual(self.store.folders(), ["Beta", "Alpha", "Folder 2"])
+        self.store.move_feed(new_id, "AAA")
+        self.assertEqual(self.store.folders(), ["Beta", "Alpha", "Folder 2", "AAA"])
+
+        # Deleting all feeds keeps the custom-order mode (sentinel), so newly added folders follow insertion order.
+        for row in self.store.feeds():
+            self.store.delete_feed(row["id"])
+        self.assertEqual(self.store.folders(), [])
+        self.store.insert_feed("https://example.com/z", "Z", None, "Zulu")
+        self.store.insert_feed("https://example.com/a", "A", None, "Alpha")
+        self.assertEqual(self.store.folders(), ["Zulu", "Alpha"])
+
+    def test_legacy_database_upgrade_opens_and_supports_folder_order(self):
+        legacy_path = os.path.join(self.folder.name, "legacy.db")
+        conn = sqlite3.connect(legacy_path)
+        conn.executescript(
+            """
+            CREATE TABLE feeds (
+              id INTEGER PRIMARY KEY,
+              url TEXT NOT NULL UNIQUE,
+              title TEXT NOT NULL,
+              site_url TEXT,
+              folder TEXT NOT NULL DEFAULT '',
+              etag TEXT,
+              last_modified TEXT,
+              last_error TEXT,
+              last_fetched_at REAL,
+              created_at REAL NOT NULL,
+              icon BLOB
+            );
+            CREATE TABLE entries (
+              id INTEGER PRIMARY KEY,
+              feed_id INTEGER NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
+              guid TEXT NOT NULL,
+              url TEXT,
+              title TEXT NOT NULL,
+              author TEXT,
+              summary TEXT NOT NULL DEFAULT '',
+              content_html TEXT NOT NULL DEFAULT '',
+              image_url TEXT,
+              video_id TEXT,
+              published_at REAL NOT NULL,
+              fetched_at REAL NOT NULL,
+              read INTEGER NOT NULL DEFAULT 0,
+              UNIQUE(feed_id, guid)
+            );
+            CREATE TABLE saved (
+              id INTEGER PRIMARY KEY,
+              url TEXT NOT NULL,
+              site TEXT NOT NULL,
+              title TEXT NOT NULL,
+              author TEXT,
+              summary TEXT NOT NULL DEFAULT '',
+              content_html TEXT NOT NULL DEFAULT '',
+              image_url TEXT,
+              published_at REAL NOT NULL
+            );
+            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            """
+        )
+        conn.execute(
+            "INSERT INTO feeds (url, title, folder, created_at) VALUES (?, ?, ?, ?)",
+            ("https://example.com/z", "Z Feed", "Zulu", 1.0),
+        )
+        conn.execute(
+            "INSERT INTO feeds (url, title, folder, created_at) VALUES (?, ?, ?, ?)",
+            ("https://example.com/a", "A Feed", "Alpha", 1.0),
+        )
+        conn.commit()
+        conn.close()
+
+        upgraded = Store(legacy_path)
+        self.addCleanup(upgraded.db.close)
+        self.assertEqual(upgraded.folders(), ["Alpha", "Zulu"])
+        self.assertEqual(upgraded.set_folder_order(["Zulu", "Alpha"]), ["Zulu", "Alpha"])
+        upgraded.db.close()
+
+        reopened = Store(legacy_path)
+        self.addCleanup(reopened.db.close)
+        self.assertEqual(reopened.folders(), ["Zulu", "Alpha"])
 
 
 if __name__ == "__main__":

@@ -213,6 +213,19 @@ class OPMLTests(unittest.TestCase):
             ],
         )
 
+    def test_export_opml_respects_custom_folder_order(self):
+        feeds = [
+            {"url": "https://b.example/rss", "title": "B", "site_url": None, "folder": "TECH"},
+            {"url": "https://a.example/feed", "title": "Top", "site_url": None, "folder": ""},
+            {"url": "https://c.example/feed", "title": "C", "site_url": None, "folder": "AI"},
+            {"url": "https://d.example/feed", "title": "D", "site_url": None, "folder": "News"},
+        ]
+        parsed = feedparse.parse_opml(feedparse.export_opml(feeds, folders=["TECH", "News", "AI"]).encode())
+        self.assertEqual(
+            [item["folder"] for item in parsed],
+            ["", "TECH", "News", "AI"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
