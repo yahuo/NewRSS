@@ -50,6 +50,130 @@ const parseOpml = (xml) => {
   return entries;
 };
 
+const parseSubscriptionsOpml = (xml) => {
+  const dom = new JSDOM(xml, { contentType: 'text/xml' });
+  const { document } = dom.window;
+  const parserError = document.querySelector('parsererror');
+
+  if (parserError) {
+    throw new Error('invalid OPML');
+  }
+
+  const root = document.documentElement;
+  if (!root || root.tagName.toLowerCase() !== 'opml') {
+    throw new Error('invalid OPML');
+  }
+
+  const body = document.querySelector('body');
+  if (!body) {
+    throw new Error('invalid OPML: body missing');
+  }
+
+  const entries = [];
+
+  const walk = (node, folders) => {
+    const xmlUrl = (node.getAttribute('xmlUrl') || node.getAttribute('xmlurl') || '').trim();
+    const title = (node.getAttribute('title') || node.getAttribute('text') || '').trim();
+
+    if (xmlUrl) {
+      let folder = '';
+      for (let i = folders.length - 1; i >= 0; i -= 1) {
+        if (folders[i]) {
+          folder = folders[i];
+          break;
+        }
+      }
+      entries.push({
+        url: xmlUrl,
+        title: title || xmlUrl,
+        folder,
+      });
+    }
+
+    const nextFolders = [...folders, xmlUrl ? '' : title];
+    for (const child of node.children) {
+      if (child.tagName === 'outline') {
+        walk(child, nextFolders);
+      }
+    }
+  };
+
+  for (const outline of body.children) {
+    if (outline.tagName === 'outline') {
+      walk(outline, []);
+    }
+  }
+
+  return entries;
+};
+
+const renderSubscriptionsOpml = (subscriptions = []) => {
+  const ungrouped = [];
+  const grouped = new Map();
+
+  for (const subscription of subscriptions) {
+    const folder = String(subscription.folder || '');
+    if (!folder) {
+      ungrouped.push(subscription);
+      continue;
+    }
+    if (!grouped.has(folder)) {
+      grouped.set(folder, []);
+    }
+    grouped.get(folder).push(subscription);
+  }
+
+  const formatOutline = (subscription, indent) => {
+    const title = escapeXml(subscription.title || subscription.url);
+    const url = escapeXml(subscription.url);
+    return `${indent}<outline type="rss" text="${title}" title="${title}" xmlUrl="${url}" />`;
+  };
+
+  const lines = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<opml version="2.0">',
+    '  <head>',
+    '    <title>NewRSS Subscriptions</title>',
+    '  </head>',
+    '  <body>',
+  ];
+
+  for (const subscription of ungrouped) {
+    lines.push(formatOutline(subscription, '    '));
+  }
+
+  for (const [folder, items] of grouped.entries()) {
+    const escapedFolder = escapeXml(folder);
+    lines.push(`    <outline text="${escapedFolder}" title="${escapedFolder}">`);
+    for (const subscription of items) {
+      lines.push(formatOutline(subscription, '      '));
+    }
+    lines.push('    </outline>');
+  }
+
+  lines.push('  </body>', '</opml>');
+  return lines.join('\n');
+};
+
+const removeInvalidXmlCharacters = (value) =>
+  String(value).replace(
+    /[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu,
+    ''
+  );
+
+const escapeXml = (value) =>
+  removeInvalidXmlCharacters(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;')
+    .replace(/\r/g, '&#13;')
+    .replace(/\n/g, '&#10;')
+    .replace(/\t/g, '&#9;');
+
 module.exports = {
   parseOpml,
+  parseSubscriptionsOpml,
+  renderSubscriptionsOpml,
 };

@@ -1,4 +1,4 @@
-function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName }) {
+function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subscriptions = [] }) {
   return `<!doctype html>
 <html lang="zh-CN">
   <head>
@@ -329,6 +329,16 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName }) {
         padding: 16px;
         background: rgba(255, 255, 255, 0.76);
       }
+      .read-later-card header {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        align-items: baseline;
+        margin-bottom: 8px;
+      }
+      .section-note {
+        margin: 0 0 12px;
+      }
       .read-later-panel {
         margin-top: 16px;
         padding-top: 14px;
@@ -652,6 +662,33 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName }) {
             <h2>源列表</h2>
             <div id="feed-root"></div>
           </section>
+          <section class="main-section" id="subscriptions-section">
+            <h2>阅读器订阅列表</h2>
+            <p class="hint section-note">与上方「源列表」不同，这里只托管给阅读器同步和导出 OPML，服务端不会抓取、刷新或翻译其中的地址。</p>
+            <article class="read-later-card">
+              <header>
+                <strong>托管订阅</strong>
+                <span class="pill" id="subscriptions-count">${subscriptions.length} 条</span>
+              </header>
+              <div class="meta">
+                <div>OPML 地址：<a href="${escapeHtml(`${baseUrl}/subscriptions.opml`)}" target="_blank" rel="noreferrer">${escapeHtml(`${baseUrl}/subscriptions.opml`)}</a></div>
+              </div>
+              <div class="row-actions">
+                <a class="button-like" href="/subscriptions.opml" download="subscriptions.opml">导出 OPML</a>
+              </div>
+              <hr class="section-divider" />
+              <form id="subscriptions-opml-form" class="stack">
+                <label>
+                  导入 OPML 文件（只添加不存在的）
+                  <input name="opmlFile" type="file" accept=".opml,.xml,text/xml,application/xml" required />
+                </label>
+                <div class="inline-actions">
+                  <button class="primary" type="submit">导入到订阅列表</button>
+                </div>
+                <div class="status" id="subscriptions-status" role="status" aria-live="polite"></div>
+              </form>
+            </article>
+          </section>
         </main>
       </section>
     </div>
@@ -667,6 +704,9 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName }) {
       const readLaterStatus = document.getElementById('read-later-status');
       const opmlForm = document.getElementById('opml-form');
       const opmlStatus = document.getElementById('opml-status');
+      const subscriptionsCount = document.getElementById('subscriptions-count');
+      const subscriptionsOpmlForm = document.getElementById('subscriptions-opml-form');
+      const subscriptionsStatus = document.getElementById('subscriptions-status');
       const codexStatus = document.getElementById('codex-status');
       const codexProbe = document.getElementById('codex-probe');
       const readLaterSubmit = readLaterForm.querySelector('button[type="submit"]');
@@ -895,6 +935,45 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName }) {
           await reload();
         } catch (error) {
           setOpmlStatus(error.message);
+        }
+      });
+
+      subscriptionsOpmlForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const formData = new FormData(subscriptionsOpmlForm);
+        const file = formData.get('opmlFile');
+
+        if (!(file instanceof File) || !file.size) {
+          setSubscriptionsStatus('请选择一个 OPML 文件');
+          return;
+        }
+        if (file.size > maxOpmlFileBytes) {
+          setSubscriptionsStatus('OPML 文件不能超过 2 MiB');
+          return;
+        }
+
+        try {
+          setSubscriptionsStatus('正在导入…');
+          const opmlXml = await file.text();
+          const response = await fetch('/api/subscriptions/import', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ opmlXml }),
+          });
+          const data = await readJsonResponse(response, '导入失败');
+          if (!data.ok) {
+            throw new Error(data.error || '导入失败');
+          }
+
+          const list = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+          subscriptionsCount.textContent = \`\${list.length} 条\`;
+          subscriptionsOpmlForm.reset();
+          const added = Number(data.added || 0);
+          const total = Number(data.total || 0);
+          const skipped = Math.max(0, total - added);
+          setSubscriptionsStatus(\`已解析 \${total} 条，新增 \${added} 条，跳过已存在 \${skipped} 条\`);
+        } catch (error) {
+          setSubscriptionsStatus(error.message);
         }
       });
 
@@ -1163,6 +1242,10 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName }) {
 
       function setOpmlStatus(message) {
         opmlStatus.textContent = message || '';
+      }
+
+      function setSubscriptionsStatus(message) {
+        subscriptionsStatus.textContent = message || '';
       }
 
       function setReadLaterStatus(message) {

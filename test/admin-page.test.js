@@ -229,7 +229,7 @@ test('admin page exposes live status regions and catches the initial Codex reque
     },
   });
 
-  for (const id of ['codex-status', 'status', 'read-later-status', 'opml-status']) {
+  for (const id of ['codex-status', 'status', 'read-later-status', 'opml-status', 'subscriptions-status']) {
     const element = dom.window.document.getElementById(id);
     assert.equal(element.getAttribute('role'), 'status');
     assert.equal(element.getAttribute('aria-live'), 'polite');
@@ -587,12 +587,94 @@ test('OPML import reports a readable error for a non-JSON server response', asyn
   await waitFor(() => dom.window.document.getElementById('opml-status').textContent === '导入失败（HTTP 413）');
 });
 
-function createAdminDom({ feeds, folders = [], fetch, confirm = () => false }) {
+test('admin page renders hosted subscriptions section and imports OPML into it', async () => {
+  const requests = [];
+  const dom = createAdminDom({
+    feeds: [],
+    subscriptions: [
+      { url: 'https://example.com/existing.xml', title: 'Existing', folder: 'News' },
+    ],
+    fetch: async (url, options = {}) => {
+      requests.push({ url: String(url), options });
+      if (url === '/api/codex/status') {
+        return jsonResponse({ ok: false, error: 'inactive' }, 404);
+      }
+      if (String(url).startsWith('/api/read-later/items?')) {
+        return jsonResponse({ items: [], total: 0, limit: 20, offset: 0 });
+      }
+      if (url === '/api/subscriptions/import') {
+        return jsonResponse({
+          ok: true,
+          added: 1,
+          total: 2,
+          subscriptions: [
+            { url: 'https://example.com/existing.xml', title: 'Existing', folder: 'News' },
+            { url: 'https://example.com/new.xml', title: 'New', folder: 'AI / ML' },
+          ],
+        });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    },
+  });
+
+  const { document } = dom.window;
+  const section = document.getElementById('subscriptions-section');
+  assert.ok(section);
+  assert.match(section.textContent, /阅读器订阅列表/);
+  assert.match(section.textContent, /服务端不会抓取/);
+  assert.equal(document.getElementById('subscriptions-count').textContent.trim(), '1 条');
+  assert.ok(section.querySelector('a[href="/subscriptions.opml"]'));
+
+  const form = document.getElementById('subscriptions-opml-form');
+  const file = new dom.window.File(
+    ['<opml version="2.0"><body><outline text="New" xmlUrl="https://example.com/new.xml" /></body></opml>'],
+    'reader.opml'
+  );
+  installOpmlFormData(dom.window, file);
+  form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+
+  await waitFor(() => document.getElementById('subscriptions-count').textContent.trim() === '2 条');
+  assert.equal(
+    document.getElementById('subscriptions-status').textContent,
+    '已解析 2 条，新增 1 条，跳过已存在 1 条'
+  );
+  const importCall = requests.find((entry) => entry.url === '/api/subscriptions/import');
+  assert.ok(importCall);
+  assert.equal(importCall.options.method, 'POST');
+});
+
+test('hosted subscriptions OPML import rejects files over 2 MiB before uploading', async () => {
+  const requests = [];
+  const dom = createAdminDom({
+    feeds: [],
+    fetch: async (url) => {
+      requests.push(String(url));
+      if (url === '/api/codex/status') {
+        return jsonResponse({ ok: false, error: 'inactive' }, 404);
+      }
+      if (String(url).startsWith('/api/read-later/items?')) {
+        return jsonResponse({ items: [], total: 0, limit: 20, offset: 0 });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    },
+  });
+
+  const form = dom.window.document.getElementById('subscriptions-opml-form');
+  const file = new dom.window.File([new Uint8Array(2 * 1024 * 1024 + 1)], 'huge.opml');
+  installOpmlFormData(dom.window, file);
+  form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+
+  await waitFor(() => dom.window.document.getElementById('subscriptions-status').textContent.includes('2 MiB'));
+  assert.equal(requests.includes('/api/subscriptions/import'), false);
+});
+
+function createAdminDom({ feeds, folders = [], subscriptions = [], fetch, confirm = () => false }) {
   return new JSDOM(renderAdminPage({
     feeds,
     folders,
     baseUrl: 'http://localhost:8787',
     readLaterFeedName: 'read-later',
+    subscriptions,
   }), {
     runScripts: 'dangerously',
     url: 'http://localhost:8787/admin',

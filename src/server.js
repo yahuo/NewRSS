@@ -10,7 +10,7 @@ const ReadLaterService = require('./read-later-service');
 const ReadLaterJobQueue = require('./read-later-jobs');
 const { sanitizeHtml } = require('./html-sanitizer');
 const { renderAdminPage, renderFaviconSvg } = require('./admin-page');
-const { parseOpml } = require('./opml');
+const { parseOpml, parseSubscriptionsOpml, renderSubscriptionsOpml } = require('./opml');
 const { scheduleRefreshes } = require('./refresh-scheduler');
 const {
   buildFeedNameFromUrl: buildFeedNameFromUrlUtil,
@@ -58,6 +58,9 @@ app.get('/', (request, response) => {
       readLaterJobs: '/api/read-later/jobs',
       readLaterItems: '/api/read-later/items',
       opml: '/opml.xml',
+      subscriptions: '/api/subscriptions',
+      subscriptionsImport: '/api/subscriptions/import',
+      subscriptionsOpml: '/subscriptions.opml',
       admin: '/admin',
       feed: `/feeds/${encodeURIComponent(config.defaultFeedName)}.xml`,
       readLaterFeed: `/feeds/${encodeURIComponent(config.readLaterFeedName)}.xml`,
@@ -274,6 +277,93 @@ app.post('/api/opml/import', (request, response) => {
   }
 });
 
+app.get('/api/subscriptions', (request, response) => {
+  response.json({
+    ok: true,
+    subscriptions: db.listSubscriptions(),
+  });
+});
+
+app.post('/api/subscriptions', (request, response) => {
+  try {
+    const items = normalizeSubscriptionsList(request.body?.subscriptions);
+    const result = db.addSubscriptions(items);
+    response.json({
+      ok: true,
+      added: result.added,
+      subscriptions: result.subscriptions,
+    });
+  } catch (error) {
+    response.status(httpStatusForError(error)).json({
+      ok: false,
+      error: publicApiError(error),
+    });
+  }
+});
+
+app.put('/api/subscriptions', (request, response) => {
+  try {
+    const items = normalizeSubscriptionsList(request.body?.subscriptions);
+    const result = db.updateSubscriptions(items);
+    response.json({
+      ok: true,
+      updated: result.updated,
+      subscriptions: result.subscriptions,
+    });
+  } catch (error) {
+    response.status(httpStatusForError(error)).json({
+      ok: false,
+      error: publicApiError(error),
+    });
+  }
+});
+
+app.delete('/api/subscriptions', (request, response) => {
+  try {
+    const url = normalizeSubscriptionUrl(request.query.url);
+    const result = db.deleteSubscription(url);
+    response.json({
+      ok: true,
+      deleted: result.deleted,
+      subscriptions: result.subscriptions,
+    });
+  } catch (error) {
+    response.status(httpStatusForError(error)).json({
+      ok: false,
+      error: publicApiError(error),
+    });
+  }
+});
+
+app.post('/api/subscriptions/import', (request, response) => {
+  try {
+    const opmlXml = typeof request.body?.opmlXml === 'string' ? request.body.opmlXml.trim() : '';
+    if (!opmlXml) {
+      throw validationError('opmlXml is required');
+    }
+
+    const outlines = parseSubscriptionsOpml(opmlXml);
+    if (!outlines.length) {
+      throw validationError('OPML contains no subscriptions');
+    }
+
+    const items = normalizeSubscriptionsList(outlines);
+    const result = db.addSubscriptions(items);
+
+    response.json({
+      ok: true,
+      added: result.added,
+      total: items.length,
+      subscriptions: result.subscriptions,
+    });
+  } catch (error) {
+    response.status(httpStatusForError(error)).json({
+      ok: false,
+      error: publicApiError(error),
+    });
+  }
+});
+
 app.delete('/api/feeds/:name', (request, response) => {
   try {
     const name = request.params.name;
@@ -340,6 +430,7 @@ app.post('/api/codex/probe', async (request, response) => {
 
 app.get('/admin', (request, response) => {
   const feeds = listAdminFeeds(request);
+  const subscriptions = db.listSubscriptions();
   response
     .set('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
     .type('text/html; charset=utf-8').send(
@@ -348,6 +439,7 @@ app.get('/admin', (request, response) => {
       folders: Array.from(new Set(feeds.map((feed) => feed.folder).filter(Boolean))).sort((a, b) => a.localeCompare(b)),
       baseUrl: feedService.baseUrl(request),
       readLaterFeedName: config.readLaterFeedName,
+      subscriptions,
     })
   );
 });
@@ -356,6 +448,12 @@ app.get('/opml.xml', (request, response) => {
   response
     .type('text/x-opml; charset=utf-8')
     .send(feedService.renderOpml({ request, folder: request.query.folder || '' }));
+});
+
+app.get('/subscriptions.opml', (request, response) => {
+  response
+    .type('text/x-opml; charset=utf-8')
+    .send(renderSubscriptionsOpml(db.listSubscriptions()));
 });
 
 app.get('/feeds/:name.xml', (request, response) => {
@@ -862,6 +960,70 @@ function createFixedWindowRateLimit(limit) {
     }
     next();
   };
+}
+
+const MAX_SUBSCRIPTIONS_PER_REQUEST = 2000;
+
+function normalizeSubscriptionUrl(value) {
+  if (typeof value !== 'string') {
+    throw validationError('url must be a string');
+  }
+  const url = value.trim();
+  if (!url) {
+    throw validationError('url is required');
+  }
+  if (/[\u0000-\u001F\u007F]/.test(url)) {
+    throw validationError('url must not contain control characters');
+  }
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw validationError('url must be a valid HTTP(S) URL');
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname) {
+    throw validationError('url must be an HTTP(S) URL');
+  }
+  return url;
+}
+
+function normalizeSubscriptionItem(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    throw validationError('each subscription must be an object');
+  }
+  const url = normalizeSubscriptionUrl(item.url);
+
+  let rawTitle = '';
+  if (item.title != null) {
+    if (typeof item.title !== 'string') {
+      throw validationError('title must be a string');
+    }
+    rawTitle = item.title.trim();
+  }
+
+  let folder = '';
+  if (item.folder != null) {
+    if (typeof item.folder !== 'string') {
+      throw validationError('folder must be a string');
+    }
+    folder = item.folder.trim();
+  }
+
+  return {
+    url,
+    title: rawTitle || url,
+    folder,
+  };
+}
+
+function normalizeSubscriptionsList(items) {
+  if (!Array.isArray(items)) {
+    throw validationError('subscriptions must be an array');
+  }
+  if (items.length > MAX_SUBSCRIPTIONS_PER_REQUEST) {
+    throw validationError(`subscriptions contains too many items (maximum ${MAX_SUBSCRIPTIONS_PER_REQUEST})`);
+  }
+  return items.map((item) => normalizeSubscriptionItem(item));
 }
 
 function normalizeHttpUrl(value, label) {
