@@ -303,6 +303,19 @@ test('unmatched sites keep using complete RSS content without fetching the page'
     );
 
     assert.equal(result.source, 'rss');
+
+    const entityBoundaryResult = await resolveArticleContent(
+      {
+        link: 'https://example.com/entity-boundary',
+        content: `<p>${'a'.repeat(270)}&#8217;&#8217;</p>`,
+      },
+      {
+        timeoutMs: 5_000,
+        userAgent: 'NewRSS default user agent',
+      }
+    );
+
+    assert.equal(entityBoundaryResult.source, 'rss');
   } finally {
     global.fetch = originalFetch;
   }
