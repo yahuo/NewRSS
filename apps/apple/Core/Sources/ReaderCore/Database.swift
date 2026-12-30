@@ -607,9 +607,16 @@ enum FolderOrder {
     var included: Set<String> = []
     next.reserveCapacity(current.count)
     for raw in requested {
-      let folder = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-      if currentSet.contains(folder), included.insert(folder).inserted {
-        next.append(folder)
+      let matched: String
+      if currentSet.contains(raw) {
+        matched = raw
+      } else {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard currentSet.contains(trimmed) else { continue }
+        matched = trimmed
+      }
+      if included.insert(matched).inserted {
+        next.append(matched)
       }
     }
     for folder in current where included.insert(folder).inserted {
