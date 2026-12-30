@@ -81,6 +81,7 @@ struct SettingsView: View {
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
             .keyboardType(.URL)
+            .disabled(isSyncingSubscriptions)
             .onChange(of: subscriptionURL) { _, newValue in
               let cleaned = newValue
                 .replacingOccurrences(of: "\n", with: "")
@@ -95,6 +96,7 @@ struct SettingsView: View {
             prompt: Text(verbatim: "http://192.168.1.10:8787/subscriptions.opml")
           )
           .autocorrectionDisabled()
+          .disabled(isSyncingSubscriptions)
         #endif
         Button("导入 OPML…") { importing = true }
         Button("导出 OPML…") { exporting = true }
@@ -294,12 +296,15 @@ struct SettingsView: View {
 
   private func saveSubscriptions() async -> Bool {
     subscriptionError = nil
-    guard subscriptionURL != store.subscriptionURL else { return true }
+    let submitted = subscriptionURL
+    guard submitted != store.subscriptionURL else { return true }
     isSyncingSubscriptions = true
     defer { isSyncingSubscriptions = false }
     do {
-      try await store.setSubscriptionURL(subscriptionURL)
-      subscriptionURL = store.subscriptionURL
+      try await store.setSubscriptionURL(submitted)
+      if subscriptionURL == submitted {
+        subscriptionURL = store.subscriptionURL
+      }
       return true
     } catch {
       subscriptionError = store.localizedDescription(for: error)
