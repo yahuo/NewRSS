@@ -267,7 +267,8 @@ const fetchHtml = async (url, options, strategy) => {
 };
 
 const extractFromPage = async (url, options, strategy) => {
-  const html = await fetchHtml(url, options, strategy);
+  const fetchUrl = strategy?.resolveFetchUrl ? strategy.resolveFetchUrl(url) : url;
+  const html = await fetchHtml(fetchUrl, options, strategy);
   const virtualConsole = new VirtualConsole();
   const dom = new JSDOM(sanitizeHtmlForReadability(html), {
     url,
