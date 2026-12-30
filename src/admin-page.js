@@ -85,6 +85,7 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
         align-items: start;
       }
       .card {
+        min-width: 0;
         background: var(--panel);
         border: 1px solid var(--line);
         border-radius: 22px;
@@ -182,6 +183,7 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
         justify-content: flex-end;
       }
       .folder-name {
+        max-width: 100%;
         overflow: hidden;
         font-weight: 700;
         text-overflow: ellipsis;
@@ -246,6 +248,7 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
         font-size: 0.9rem;
       }
       .feed-item {
+        min-width: 0;
         border: 1px solid var(--line);
         border-radius: 18px;
         padding: 16px;
@@ -260,6 +263,7 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
       }
       .feed-item strong {
         font-size: 1.02rem;
+        overflow-wrap: anywhere;
       }
       .pill {
         padding: 4px 10px;
@@ -277,11 +281,13 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
         color: var(--danger);
       }
       .meta {
+        min-width: 0;
         display: grid;
         gap: 4px;
         color: var(--muted);
         font-size: 0.9rem;
         line-height: 1.5;
+        overflow-wrap: anywhere;
       }
       .meta a {
         color: var(--accent);
@@ -338,6 +344,9 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
       }
       .section-note {
         margin: 0 0 12px;
+      }
+      .subscriptions-list-root {
+        margin-top: 16px;
       }
       .read-later-panel {
         margin-top: 16px;
@@ -664,7 +673,7 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
           </section>
           <section class="main-section" id="subscriptions-section">
             <h2>阅读器订阅列表</h2>
-            <p class="hint section-note">与上方「源列表」不同，这里只托管给阅读器同步和导出 OPML，服务端不会抓取、刷新或翻译其中的地址。</p>
+            <p class="hint section-note">与上方「源列表」不同，这里只托管给阅读器同步和导出 OPML，服务端不会抓取、刷新或翻译其中的地址；列表为只读展示，如需增删或修改请在阅读器应用里操作。</p>
             <article class="read-later-card">
               <header>
                 <strong>托管订阅</strong>
@@ -688,6 +697,7 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
                 <div class="status" id="subscriptions-status" role="status" aria-live="polite"></div>
               </form>
             </article>
+            <div id="subscriptions-root" class="subscriptions-list-root"></div>
           </section>
         </main>
       </section>
@@ -695,8 +705,10 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
 
     <script>
       const initialFeeds = ${safeJson(feeds)};
+      const initialSubscriptions = ${safeJson(Array.isArray(subscriptions) ? subscriptions : [])};
       const root = document.getElementById('feed-root');
       const readLaterRoot = document.getElementById('read-later-root');
+      const subscriptionsRoot = document.getElementById('subscriptions-root');
       const form = document.getElementById('feed-form');
       const exportForm = document.getElementById('export-form');
       const status = document.getElementById('status');
@@ -729,10 +741,16 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
         status: 'all',
         openFolders: new Set(),
       };
+      const subscriptionListState = {
+        subscriptions: [],
+        query: '',
+        openFolders: new Set(),
+      };
       let currentReadLaterFeed = null;
       let readLaterSubmissionActive = false;
 
       render(initialFeeds);
+      renderSubscriptions(initialSubscriptions);
       void loadReadLaterItems();
       void loadCodexStatus();
 
@@ -966,7 +984,7 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
           }
 
           const list = Array.isArray(data.subscriptions) ? data.subscriptions : [];
-          subscriptionsCount.textContent = \`\${list.length} 条\`;
+          renderSubscriptions(list);
           subscriptionsOpmlForm.reset();
           const added = Number(data.added || 0);
           const total = Number(data.total || 0);
@@ -1234,6 +1252,150 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
 
       function hasActiveFeedFilters() {
         return Boolean(normalizeFeedQuery(feedListState.query)) || feedListState.status !== 'all';
+      }
+
+      function renderSubscriptions(subscriptions) {
+        subscriptionListState.subscriptions = (Array.isArray(subscriptions) ? subscriptions : []).map((subscription) => ({
+          url: String(subscription?.url || ''),
+          title: String(subscription?.title || ''),
+          folder: String(subscription?.folder || ''),
+        }));
+        subscriptionsCount.textContent = \`\${subscriptionListState.subscriptions.length} 条\`;
+        renderSubscriptionList();
+      }
+
+      function renderSubscriptionList() {
+        if (!subscriptionListState.subscriptions.length) {
+          subscriptionsRoot.innerHTML = '<div class="empty">还没有托管任何订阅。</div>';
+          return;
+        }
+
+        subscriptionsRoot.innerHTML = \`<div class="feed-toolbar">
+          <input class="feed-search" type="search" data-role="subscription-search" value="\${escapeHtml(subscriptionListState.query)}" placeholder="搜索标题、地址或文件夹" aria-label="搜索阅读器订阅" />
+          <button class="feed-clear-button" type="button" data-role="subscription-clear">清除</button>
+        </div>
+        <div class="feed-list-summary" data-role="subscription-list-summary" role="status" aria-live="polite"></div>
+        <div data-role="subscription-groups"></div>\`;
+
+        const searchInput = subscriptionsRoot.querySelector('[data-role="subscription-search"]');
+        searchInput.addEventListener('input', () => {
+          subscriptionListState.query = searchInput.value;
+          updateSubscriptionFilterControls();
+          renderSubscriptionGroups();
+        });
+        subscriptionsRoot.querySelector('[data-role="subscription-clear"]').addEventListener('click', () => {
+          subscriptionListState.query = '';
+          searchInput.value = '';
+          updateSubscriptionFilterControls();
+          renderSubscriptionGroups();
+          searchInput.focus();
+        });
+
+        updateSubscriptionFilterControls();
+        renderSubscriptionGroups();
+      }
+
+      function updateSubscriptionFilterControls() {
+        const clearButton = subscriptionsRoot.querySelector('[data-role="subscription-clear"]');
+        if (clearButton) {
+          clearButton.disabled = !hasActiveSubscriptionFilters();
+        }
+      }
+
+      function renderSubscriptionGroups() {
+        const groupsRoot = subscriptionsRoot.querySelector('[data-role="subscription-groups"]');
+        const summary = subscriptionsRoot.querySelector('[data-role="subscription-list-summary"]');
+        if (!groupsRoot || !summary) {
+          return;
+        }
+
+        const visibleSubscriptions = subscriptionListState.subscriptions.filter((subscription) => subscriptionMatchesFilters(subscription));
+        const filtersActive = hasActiveSubscriptionFilters();
+        summary.textContent = filtersActive
+          ? \`显示 \${visibleSubscriptions.length} / \${subscriptionListState.subscriptions.length} 条订阅\`
+          : \`共 \${subscriptionListState.subscriptions.length} 条订阅\`;
+
+        const groups = new Map();
+        for (const subscription of visibleSubscriptions) {
+          const folderKey = subscription.folder;
+          if (!groups.has(folderKey)) groups.set(folderKey, []);
+          groups.get(folderKey).push(subscription);
+        }
+        const sortedGroups = Array.from(groups.entries()).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+
+        groupsRoot.innerHTML = visibleSubscriptions.length
+          ? sortedGroups.map(([folderKey, items]) => {
+              const folderLabel = folderKey || '未分类';
+              const open = filtersActive || subscriptionListState.openFolders.has(folderKey);
+              return \`<details class="folder" data-folder="\${escapeHtml(folderLabel)}" \${open ? 'open' : ''}>
+                <summary class="folder-summary">
+                  <span class="folder-summary-main">
+                    <span class="folder-name">\${escapeHtml(folderLabel)}</span>
+                    <span class="pill">\${items.length} 条</span>
+                  </span>
+                  <span class="folder-summary-meta">
+                    <span class="folder-summary-action" aria-hidden="true"><span class="folder-summary-action-closed">展开</span><span class="folder-summary-action-open">收起</span></span>
+                  </span>
+                </summary>
+                <div class="feed-list">\${items.map((subscription) => renderSubscriptionCard(subscription)).join('')}</div>
+              </details>\`;
+            }).join('')
+          : \`<div class="empty">没有匹配的订阅。<div class="row-actions"><button class="feed-reset-button" type="button" data-role="subscription-reset">清除筛选</button></div></div>\`;
+
+        groupsRoot.querySelectorAll('details.folder').forEach((details, index) => {
+          const folderKey = sortedGroups[index][0];
+          details.addEventListener('toggle', () => {
+            if (hasActiveSubscriptionFilters()) {
+              return;
+            }
+            if (details.open) {
+              subscriptionListState.openFolders.add(folderKey);
+            } else {
+              subscriptionListState.openFolders.delete(folderKey);
+            }
+          });
+        });
+        groupsRoot.querySelector('[data-role="subscription-reset"]')?.addEventListener('click', () => {
+          subscriptionListState.query = '';
+          const searchInput = subscriptionsRoot.querySelector('[data-role="subscription-search"]');
+          if (searchInput) {
+            searchInput.value = '';
+            searchInput.focus();
+          }
+          updateSubscriptionFilterControls();
+          renderSubscriptionGroups();
+        });
+      }
+
+      function renderSubscriptionCard(subscription) {
+        const title = subscription.title || subscription.url;
+        const url = subscription.url;
+        const linkHtml = /^https?:\\/\\//i.test(url)
+          ? \`<a href="\${escapeHtml(url)}" target="_blank" rel="noreferrer">\${escapeHtml(url)}</a>\`
+          : escapeHtml(url);
+        return \`<article class="feed-item">
+          <header>
+            <strong>\${escapeHtml(title)}</strong>
+          </header>
+          <div class="meta">
+            <div>地址：\${linkHtml}</div>
+          </div>
+        </article>\`;
+      }
+
+      function subscriptionMatchesFilters(subscription) {
+        const query = normalizeFeedQuery(subscriptionListState.query);
+        if (!query) {
+          return true;
+        }
+        const searchableText = [subscription.title, subscription.url, subscription.folder]
+          .map((value) => normalizeFeedQuery(value))
+          .join('\\n');
+        return searchableText.includes(query);
+      }
+
+      function hasActiveSubscriptionFilters() {
+        return Boolean(normalizeFeedQuery(subscriptionListState.query));
       }
 
       function setStatus(message) {
