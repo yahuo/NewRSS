@@ -330,3 +330,16 @@ test('hook chooses target language human captions first, respecting Chinese scri
   assert.deepEqual((await hookWithLanguage('xx', [zhTw, zhHans], url('zh-TW'))).switched,
     [{ languageCode: 'zh-Hans', kind: '' }]);
 });
+
+test('failure pill format defaults to Chinese when omitted and accepts custom localized format', () => {
+  const yt = load();
+  // Omitted / undefined / invalid template keeps exact existing Chinese behavior.
+  assert.equal(yt.formatFailure('HTTP 500'), '字幕翻译失败：HTTP 500，点击重试');
+  assert.equal(yt.formatFailure('HTTP 500', undefined), '字幕翻译失败：HTTP 500，点击重试');
+  assert.equal(yt.formatFailure('HTTP 500', 'no placeholder'), '字幕翻译失败：HTTP 500，点击重试');
+  // Custom English template replaces {error} safely (including replacement-pattern chars like $&).
+  assert.equal(
+    yt.formatFailure('HTTP 401 $&', 'Subtitle translation failed: {error}. Click to retry'),
+    'Subtitle translation failed: HTTP 401 $&. Click to retry',
+  );
+});

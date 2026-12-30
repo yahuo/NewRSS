@@ -97,7 +97,7 @@ Item {
   function line() {
     var parts = [root.article.feed]
     if (root.article.author) parts.push(root.article.author)
-    if (root.article.time) parts.push(Qt.formatDateTime(new Date(root.article.time * 1000), "yyyy-MM-dd HH:mm"))
+    if (root.article.time) parts.push(I18n.dateTime(root.article.time))
     return parts.join(" · ")
   }
 
@@ -288,7 +288,7 @@ Item {
       FontText {
         visible: root.article !== null && root.article.blocks.length === 0 && root.article.url !== ""
         width: parent.width
-        value: "这里只有标题，按 Enter 打开原文。"
+        value: I18n.t("article.title_only")
         wrapMode: Text.Wrap
         font.pixelSize: Sizes.subtitle
         color: root.dim

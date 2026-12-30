@@ -39,7 +39,7 @@ Window {
 
     menu: Platform.Menu {
       Platform.MenuItem {
-        text: "设置"
+        text: I18n.t("tray.settings")
         onTriggered: {
           window.bringForward()
           root.openSettings()
@@ -50,7 +50,7 @@ Window {
 
   FileDialog {
     id: opmlDialog
-    title: "导入 OPML"
+    title: I18n.t("dialog.import_opml")
     nameFilters: ["OPML (*.opml *.xml)"]
     onAccepted: root.importOpml(selectedFile)
   }
@@ -86,7 +86,21 @@ Window {
         if (subtitleLanguages[i].code === systemLanguage) systemLabel = subtitleLanguages[i].name
         list.push({ code: subtitleLanguages[i].code, label: subtitleLanguages[i].name })
       }
-      list.unshift({ code: "", label: "跟随系统（" + systemLabel + "）" })
+      list.unshift({ code: "", label: I18n.t("lang.follow_system", { language: systemLabel }) })
+      return list
+    }
+    // Saved interface language setting (empty follows the system) and choices from the backend.
+    property string uiLanguage: ""
+    property string systemUiLanguage: "en"
+    property var uiLanguages: []
+    readonly property var uiLanguageOptions: {
+      var systemLabel = "English"
+      var list = []
+      for (var i = 0; i < uiLanguages.length; i++) {
+        if (uiLanguages[i].code === systemUiLanguage) systemLabel = uiLanguages[i].name
+        list.push({ code: uiLanguages[i].code, label: uiLanguages[i].name })
+      }
+      list.unshift({ code: "", label: I18n.t("lang.follow_system", { language: systemLabel }) })
       return list
     }
 
@@ -129,18 +143,25 @@ Window {
     readonly property int firstPane: sidebarShown ? 0 : 1
 
     readonly property var shortcuts: [
-      { title: "通用", keys: [
-        ["h / l", "换到左边 / 右边一栏"], ["Tab", "下一栏"], ["j / k", "上下移动"], ["r", "刷新"],
-        ["a", "添加订阅"], ["b", "三栏 / 两栏"], [",", "设置"], ["Esc", "回到左边一栏"]] },
-      { title: "订阅", keys: [
-        ["Enter", "看它的文章"], ["z", "折叠 / 展开文件夹"], ["R", "重命名"], ["f", "移到文件夹"], ["x", "退订"],
-        ["e", "导出 OPML"]] },
-      { title: "文章列表", keys: [
-        ["Enter", "阅读"], ["m", "已读 / 未读"], ["A", "全部标为已读"], ["u", "只看未读 / 看全部"],
-        ["s", "收藏 / 取消收藏"], ["o", "打开原文"], ["v", "播放 / 停止视频"]] },
-      { title: "文章", keys: [
-        ["j / k", "滚动"], ["空格", "翻页"], ["Enter", "打开原文 / 播放视频"], ["s", "收藏 / 取消收藏"],
-        ["y", "复制链接"], ["Y", "复制全文"], ["h", "回到列表"]] }
+      { title: I18n.t("shortcuts.general"), keys: [
+        ["h / l", I18n.t("shortcuts.switch_pane")], ["Tab", I18n.t("shortcuts.next_pane")],
+        ["j / k", I18n.t("shortcuts.move_vertical")], ["r", I18n.t("shortcuts.refresh")],
+        ["a", I18n.t("shortcuts.add_feed")], ["b", I18n.t("shortcuts.toggle_sidebar")],
+        [",", I18n.t("shortcuts.settings")], ["Esc", I18n.t("shortcuts.back_pane")]] },
+      { title: I18n.t("shortcuts.feeds"), keys: [
+        ["Enter", I18n.t("shortcuts.open_feed")], ["z", I18n.t("shortcuts.toggle_folder")],
+        ["R", I18n.t("shortcuts.rename")], ["f", I18n.t("shortcuts.move_folder")],
+        ["x", I18n.t("shortcuts.unsubscribe")], ["e", I18n.t("shortcuts.export_opml")]] },
+      { title: I18n.t("shortcuts.list"), keys: [
+        ["Enter", I18n.t("shortcuts.read")], ["m", I18n.t("shortcuts.toggle_read")],
+        ["A", I18n.t("shortcuts.mark_all_read")], ["u", I18n.t("shortcuts.toggle_unread")],
+        ["s", I18n.t("shortcuts.toggle_star")], ["o", I18n.t("shortcuts.open_original")],
+        ["v", I18n.t("shortcuts.play_video")]] },
+      { title: I18n.t("shortcuts.article"), keys: [
+        ["j / k", I18n.t("shortcuts.scroll")], [I18n.t("shortcuts.key_space"), I18n.t("shortcuts.page_down")],
+        ["Enter", I18n.t("shortcuts.open_or_play")], ["s", I18n.t("shortcuts.toggle_star")],
+        ["y", I18n.t("shortcuts.copy_link")], ["Y", I18n.t("shortcuts.copy_article")],
+        ["h", I18n.t("shortcuts.back_to_list")]] }
     ]
 
     property int lastRequest: 0
@@ -269,6 +290,13 @@ Window {
         subtitleLanguage = reply.subtitle_language || ""
         systemLanguage = reply.system_language || "en"
         subtitleLanguages = reply.subtitle_languages || []
+        uiLanguages = reply.ui_languages || []
+        applyUiLanguage(
+          reply.ui_language || "",
+          reply.system_ui_language || "en",
+          reply.resolved_ui_language || "en",
+          false
+        )
         showFeeds(reply.feeds)
       })
     }
@@ -336,8 +364,8 @@ Window {
       }
       names.sort(function(a, b) { return a.localeCompare(b) })
       var all = [
-        { kind: "all", title: "全部", count: total },
-        { kind: "starred", title: "收藏", count: starredCount }
+        { kind: "all", title: I18n.t("sidebar.all"), count: total },
+        { kind: "starred", title: I18n.t("sidebar.starred"), count: starredCount }
       ]
       var collapsed = collapsedFolders(), hidden = {}
       for (var n = 0; n < names.length; n++) {
@@ -392,36 +420,36 @@ Window {
     }
 
     function add() {
-      askFor("添加订阅：网址、YouTube 频道、OPML 地址或文件路径", "", function(text) {
+      askFor(I18n.t("prompt.add_feed"), "", function(text) {
         if (!text.trim()) return
-        say("正在添加…")
+        say(I18n.t("notice.adding"))
         ask("add", { input: text, folder: scope.kind === "folder" ? scope.value : "" }, function(reply) {
-          say(reply.added ? "已添加 " + reply.added + " 个订阅" : "已添加")
+          say(reply.added ? I18n.plural("notice.added_count", reply.added) : I18n.t("notice.added_one"))
           reload()
         })
       })
     }
 
     function importOpml(file) {
-      say("正在导入…")
+      say(I18n.t("notice.importing"))
       ask("add", { input: decodeURIComponent(String(file).replace(/^file:\/\//, "")) }, function(reply) {
-        say("已导入 " + reply.added + " 个订阅")
+        say(I18n.plural("notice.imported_count", reply.added))
         reload()
       })
     }
 
     function exportOpml() {
-      ask("export", {}, function(reply) { say("已导出到 " + reply.path) })
+      ask("export", {}, function(reply) { say(I18n.t("notice.exported", { path: reply.path })) })
     }
 
     function rename() {
       var row = managed("folder")
       if (!row) return
       if (row.kind === "feed") {
-        askFor("重命名订阅", row.title, function(text) { ask("rename", { feed: row.value, title: text }, reload) })
+        askFor(I18n.t("prompt.rename_feed"), row.title, function(text) { ask("rename", { feed: row.value, title: text }, reload) })
         return
       }
-      askFor("重命名文件夹", row.title, function(text) {
+      askFor(I18n.t("prompt.rename_folder"), row.title, function(text) {
         var name = text.trim()
         if (!name) return
         ask("rename_folder", { folder: row.value, name: name }, function() {
@@ -440,17 +468,17 @@ Window {
       var row = managed("feed")
       if (!row) return
       var feed = row.value, current = row.folder, initial = 0, i, folder
-      var choices = [{ kind: "none", label: "不放入文件夹", value: "", current: current === "" }]
+      var choices = [{ kind: "none", label: I18n.t("prompt.no_folder"), value: "", current: current === "" }]
       for (i = 0; i < allRows.length; i++) {
         if (allRows[i].kind !== "folder") continue
         folder = allRows[i].value
         if (folder === current) initial = choices.length
         choices.push({ kind: "folder", label: folder, value: folder, current: folder === current })
       }
-      choices.push({ kind: "new", label: "新建文件夹…", value: "", current: false })
-      chooseFrom("移到文件夹", choices, initial, function(choice) {
+      choices.push({ kind: "new", label: I18n.t("prompt.new_folder_option"), value: "", current: false })
+      chooseFrom(I18n.t("prompt.move_folder"), choices, initial, function(choice) {
         if (choice.kind === "new") {
-          askFor("新建文件夹", "", function(text) {
+          askFor(I18n.t("prompt.new_folder"), "", function(text) {
             var name = text.trim()
             if (!name) return
             ask("move", { feed: feed, folder: name }, reload)
@@ -464,7 +492,7 @@ Window {
     function unsubscribe() {
       var row = managed("feed")
       if (!row) return
-      confirm("取消订阅「" + row.title + "」？", function() { ask("delete", { feed: row.value }, reload) })
+      confirm(I18n.t("confirm.unsubscribe", { title: row.title }), function() { ask("delete", { feed: row.value }, reload) })
     }
 
     // MARK: Entries
@@ -552,17 +580,17 @@ Window {
 
     function markAllRead() {
       if (scope.kind === "starred") return
-      confirm("把「" + scopeTitle() + "」里的文章全部标为已读？", function() { ask("read_all", { scope: scope }, reload) })
+      confirm(I18n.t("confirm.mark_all_read", { title: scopeTitle() }), function() { ask("read_all", { scope: scope }, reload) })
     }
 
-    // 收藏 is the Read Later of the NewRSS server: starring an entry saves its
+    // Starred items are the Read Later list of the NewRSS server: starring an entry saves its
     // article there, taking the star off deletes it there for every device.
     function toggleStar(id) {
       if (!id) return
       var index = indexOfEntry(id)
       if (!(index >= 0 ? entryModel.get(index).starred : shownStarred)) {
         ask("star", { entry: id, starred: true }, function() {
-          say("正在存入 Read Later…")
+          say(I18n.t("notice.saving_read_later"))
           reload()
         }, function(error) {
           say(error, true)
@@ -570,9 +598,9 @@ Window {
         })
         return
       }
-      confirm("从 Read Later 里删除这篇文章？", function() {
+      confirm(I18n.t("confirm.remove_read_later"), function() {
         ask("star", { entry: id, starred: false }, function() {
-          say("已从 Read Later 删除")
+          say(I18n.t("notice.removed_read_later"))
           if (id < 0 && id === shown) {
             // It was read from there.
             article = null
@@ -599,7 +627,7 @@ Window {
     function copyLink() {
       if (!article || !article.url) return
       backend.copy(article.url)
-      say("已复制链接")
+      say(I18n.t("notice.copied_link"))
     }
 
     function copyArticle() {
@@ -609,7 +637,7 @@ Window {
       var full = title && body ? title + "\n\n" + body : (title || body)
       if (!full) return
       backend.copy(full)
-      say("已复制全文")
+      say(I18n.t("notice.copied_article"))
     }
 
     function copySelection() {
@@ -619,13 +647,7 @@ Window {
     }
 
     function ago(time, from) {
-      if (!time) return ""
-      var seconds = from - time
-      if (seconds < 3600) return Math.max(1, Math.floor(seconds / 60)) + " 分钟前"
-      if (seconds < 86400) return Math.floor(seconds / 3600) + " 小时前"
-      if (seconds < 86400 * 7) return Math.floor(seconds / 86400) + " 天前"
-      var date = new Date(time * 1000)
-      return Qt.formatDate(date, date.getFullYear() === new Date(from * 1000).getFullYear() ? "M月d日" : "yyyy年M月d日")
+      return I18n.ago(time, from)
     }
 
     // MARK: Prompts
@@ -694,12 +716,13 @@ Window {
 
     // MARK: Settings
 
-    // Opens on the first section, the server. The keys are with the list of
-    // sections, or in the server's field at once when `edit` is set.
+    // Opens on the first section (General), or directly in the server's field when `edit` is set.
     function openSettings(edit) {
       if (prompt) return
+      uiLanguageBox.close()
+      subtitleLanguageBox.close()
       settingsOpen = true
-      settingsSection = 0
+      settingsSection = edit ? 1 : 0
       serverField.text = server
       aiAddress.text = ai.base_url
       aiKey.text = ai.api_key
@@ -712,11 +735,15 @@ Window {
     }
 
     function closeSettings() {
+      uiLanguageBox.close()
+      subtitleLanguageBox.close()
       settingsOpen = false
       root.forceActiveFocus()
     }
 
     function toSection(next) {
+      uiLanguageBox.close()
+      subtitleLanguageBox.close()
       settingsSection = Math.max(0, Math.min(pages.count - 1, next))
       root.forceActiveFocus()
     }
@@ -755,7 +782,7 @@ Window {
         server = reply.url
         serverField.text = reply.url
         if (pageScope.activeFocus) root.forceActiveFocus()
-        say(reply.url ? "已保存，正在读取 Read Later…" : "已清除服务器地址")
+        say(reply.url ? I18n.t("notice.server_saved") : I18n.t("notice.server_cleared"))
       })
     }
 
@@ -773,13 +800,13 @@ Window {
         aiModel.text = ai.model
         if (pageScope.activeFocus) root.forceActiveFocus()
         if (!ai.base_url) return
-        aiStatus = "正在试译…"
+        aiStatus = I18n.t("settings.ai.testing")
         ask("translate", { items: [{ id: "s1", text: "Hello." }] }, function() {
-          if (attempt === aiTry) aiStatus = "已保存，试译成功。"
+          if (attempt === aiTry) aiStatus = I18n.t("settings.ai.test_ok")
         }, function(error) {
           if (attempt !== aiTry) return
           aiFailed = true
-          aiStatus = "试译失败：" + error
+          aiStatus = I18n.t("settings.ai.test_failed", { error: error })
         })
       }, function(error) {
         aiFailed = true
@@ -815,14 +842,31 @@ Window {
       ask("subtitle_language", { value: value }, function(reply) { subtitleLanguage = reply.subtitle_language })
     }
 
-    function stepSubtitleLanguage(delta) {
-      var options = subtitleLanguageOptions
-      var at = 0
-      for (var i = 0; i < options.length; i++) {
-        if (options[i].code === subtitleLanguage) { at = i; break }
+    function applyUiLanguage(savedLang, sysLang, resolvedLang, refreshNow) {
+      var changed = I18n.lang !== resolvedLang
+      uiLanguage = savedLang
+      systemUiLanguage = sysLang
+      I18n.lang = resolvedLang
+      if (refreshNow !== false && changed) {
+        showFeeds(feeds)
+        if (shown < 0) {
+          var currentShown = shown
+          ask("article", { entry: currentShown }, function(reply) {
+            if (reply.article.id === shown) article = reply.article
+          })
+        }
       }
-      var next = Math.max(0, Math.min(options.length - 1, at + delta))
-      if (next !== at) saveSubtitleLanguage(options[next].code)
+    }
+
+    function saveUiLanguage(value) {
+      ask("ui_language", { value: value }, function(reply) {
+        applyUiLanguage(
+          reply.ui_language || "",
+          reply.system_ui_language || "en",
+          reply.resolved_ui_language || "en",
+          true
+        )
+      })
     }
 
     // MARK: Keys and pointer
@@ -1091,8 +1135,8 @@ Window {
           IconButton {
             anchors.verticalCenter: parent.verticalCenter
             visible: root.scope.kind !== "starred"
-            text: root.unreadOnly ? "未读" : "全部"
-            fontFamily: "LXGW WenKai"
+            text: root.unreadOnly ? I18n.t("list.unread") : I18n.t("list.all")
+            fontFamily: I18n.isZh ? "LXGW WenKai" : root.latin
             onClicked: root.key("u")
           }
 
@@ -1152,11 +1196,11 @@ Window {
           horizontalAlignment: Text.AlignHCenter
           wrapMode: Text.Wrap
           visible: entryModel.count === 0
-          value: root.scope.kind !== "starred" ? (root.rows.length <= 2 ? "还没有订阅，按 a 添加"
-              : root.unreadOnly ? "没有未读文章，按 u 看全部" : "这里没有文章")
-            : !root.server ? "收藏存在 NewRSS 的 Read Later 里：按 , 在设置里填写服务器地址"
+          value: root.scope.kind !== "starred" ? (root.rows.length <= 2 ? I18n.t("list.empty_no_feeds")
+              : root.unreadOnly ? I18n.t("list.empty_no_unread") : I18n.t("list.empty_no_articles"))
+            : !root.server ? I18n.t("list.empty_no_server")
             : root.syncError ? root.syncError
-            : "Read Later 里还没有文章，按 s 收藏"
+            : I18n.t("list.empty_no_starred")
           font.pixelSize: Sizes.subtitle
           color: root.dim
         }
@@ -1166,8 +1210,8 @@ Window {
           anchors.topMargin: 14
           anchors.horizontalCenter: entryList.horizontalCenter
           visible: root.scope.kind !== "starred" && root.rows.length <= 2
-          text: "导入 OPML…"
-          fontFamily: "LXGW WenKai"
+          text: I18n.t("list.import_opml")
+          fontFamily: I18n.isZh ? "LXGW WenKai" : root.latin
           outlined: true
           onClicked: opmlDialog.open()
         }
@@ -1250,7 +1294,7 @@ Window {
         FontText {
           anchors.centerIn: parent
           visible: root.article === null
-          value: "选一篇文章"
+          value: I18n.t("article.empty_pick")
           font.pixelSize: Sizes.subtitle
           color: root.dim
         }
@@ -1305,7 +1349,7 @@ Window {
       Rectangle {
         anchors.centerIn: parent
         width: Math.min(parent.width - 80, 820)
-        height: Math.max(pages.implicitHeight, sections.height + 40) + 44
+        height: Math.max(pages.implicitHeight, sections.height + settingsHint.height + 24) + 44
         radius: theme.radius
         color: theme.background
         border.color: theme.accent
@@ -1326,7 +1370,7 @@ Window {
 
           FontText {
             bottomPadding: 10
-            value: "设置"
+            value: I18n.t("settings.title")
             font.pixelSize: Sizes.heading
             font.bold: true
             color: theme.foreground
@@ -1360,13 +1404,17 @@ Window {
         }
 
         FontText {
+          id: settingsHint
           x: 22
+          width: sections.width
+          wrapMode: Text.Wrap
           anchors.bottom: parent.bottom
           anchors.bottomMargin: 22
-          value: pageScope.activeFocus ? "Esc 返回"
-            : pages.children[root.settingsSection].field ? "Enter 编辑 · Esc 关闭"
-            : pages.children[root.settingsSection] === subscriptions ? "i 导入 · e 导出 · Esc 关闭"
-            : "Esc 关闭"
+          value: (uiLanguageBox.expanded || subtitleLanguageBox.expanded) ? I18n.t("settings.hint_dropdown_open")
+            : pageScope.activeFocus ? I18n.t("settings.hint_editing")
+            : pages.children[root.settingsSection].field ? I18n.t("settings.hint_edit")
+            : pages.children[root.settingsSection] === subscriptions ? I18n.t("settings.hint_subscriptions")
+            : I18n.t("settings.hint_close")
           font.pixelSize: Sizes.caption
           color: root.dim
         }
@@ -1399,11 +1447,38 @@ Window {
             currentIndex: root.settingsSection
 
             SettingsPage {
-              title: "服务器"
+              title: I18n.t("settings.general.title")
+              field: uiLanguageBox
+
+              FontText {
+                value: I18n.t("settings.general.language")
+                font.pixelSize: Sizes.subtitle
+              }
+
+              SelectBox {
+                id: uiLanguageBox
+                width: parent.width
+                overlay: settingsDropdownOverlay
+                options: root.uiLanguageOptions
+                currentCode: root.uiLanguage
+                onSelected: function(code) { root.saveUiLanguage(code) }
+              }
+
+              FontText {
+                width: parent.width
+                wrapMode: Text.Wrap
+                value: I18n.t("settings.general.hint")
+                font.pixelSize: Sizes.bodySmall
+                color: root.dim
+              }
+            }
+
+            SettingsPage {
+              title: I18n.t("settings.server.title")
               field: serverField
 
               FontText {
-                value: "NewRSS 服务器地址"
+                value: I18n.t("settings.server.label")
                 font.pixelSize: Sizes.subtitle
               }
 
@@ -1418,9 +1493,9 @@ Window {
               FontText {
                 width: parent.width
                 wrapMode: Text.Wrap
-                value: !root.server ? "收藏的文章存进这台 NewRSS 的 Read Later，所有设备看到的是同一份。填好后按 Enter 保存。"
+                value: !root.server ? I18n.t("settings.server.hint_empty")
                   : root.syncError ? root.syncError
-                  : "已连接，Read Later 里有 " + root.starredCount + " 篇。改动后按 Enter 保存。"
+                  : I18n.plural("settings.server.hint_connected", root.starredCount)
                 font.pixelSize: Sizes.bodySmall
                 color: root.server && root.syncError ? theme.urgent : root.dim
               }
@@ -1428,21 +1503,21 @@ Window {
 
             SettingsPage {
               id: subscriptions
-              title: "订阅"
+              title: I18n.t("settings.subscriptions.title")
 
               Row {
                 spacing: 10
 
                 IconButton {
-                  text: "导入 OPML…"
-                  fontFamily: "LXGW WenKai"
+                  text: I18n.t("settings.subscriptions.import")
+                  fontFamily: I18n.isZh ? "LXGW WenKai" : root.latin
                   outlined: true
                   onClicked: opmlDialog.open()
                 }
 
                 IconButton {
-                  text: "导出 OPML"
-                  fontFamily: "LXGW WenKai"
+                  text: I18n.t("settings.subscriptions.export")
+                  fontFamily: I18n.isZh ? "LXGW WenKai" : root.latin
                   outlined: true
                   onClicked: root.exportOpml()
                 }
@@ -1451,18 +1526,20 @@ Window {
               FontText {
                 width: parent.width
                 wrapMode: Text.Wrap
-                value: "导入会添加文件里还没订阅的源，文件夹保持不变。导出的文件存到「下载」文件夹。"
+                value: I18n.t("settings.subscriptions.hint")
                 font.pixelSize: Sizes.bodySmall
                 color: root.dim
               }
             }
 
             SettingsPage {
-              title: "AI 模型"
+              title: I18n.t("settings.ai.title")
               field: aiAddress
 
               FontText {
-                value: "Base URL（OpenAI 兼容接口，如 https://api.example.com/v1）"
+                width: parent.width
+                wrapMode: Text.Wrap
+                value: I18n.t("settings.ai.base_url")
                 font.pixelSize: Sizes.subtitle
               }
 
@@ -1483,7 +1560,7 @@ Window {
               }
 
               FontText {
-                value: "API Key（不需要时留空）"
+                value: I18n.t("settings.ai.api_key")
                 font.pixelSize: Sizes.subtitle
               }
 
@@ -1500,7 +1577,7 @@ Window {
               }
 
               FontText {
-                value: "模型名"
+                value: I18n.t("settings.ai.model")
                 font.pixelSize: Sizes.subtitle
               }
 
@@ -1585,68 +1662,34 @@ Window {
                 width: parent.width
                 wrapMode: Text.Wrap
                 value: root.aiStatus ? root.aiStatus
-                  : !root.ai.base_url ? "填好后按 Enter 保存，看 YouTube 视频时自动翻译字幕。模型可以从列出的里面选，按 ↓ 和 Enter。"
-                  : "看 YouTube 视频时自动翻译字幕，用播放器的字幕按钮开关。改动后按 Enter 保存。"
+                  : !root.ai.base_url ? I18n.t("settings.ai.hint_empty")
+                  : I18n.t("settings.ai.hint_saved")
                 font.pixelSize: Sizes.bodySmall
                 color: root.aiFailed ? theme.urgent : root.dim
               }
             }
 
             SettingsPage {
-              title: "字幕"
-              field: subtitleLanguagePick
+              title: I18n.t("settings.subtitles.title")
+              field: subtitleLanguageBox
 
               FontText {
-                value: "目标语言"
+                value: I18n.t("settings.subtitles.language")
                 font.pixelSize: Sizes.subtitle
               }
 
-              // Saved as it is chosen.
-              Flow {
-                id: subtitleLanguagePick
+              SelectBox {
+                id: subtitleLanguageBox
                 width: parent.width
-                spacing: 6
-                Keys.onLeftPressed: root.stepSubtitleLanguage(-1)
-                Keys.onRightPressed: root.stepSubtitleLanguage(1)
-                Keys.onPressed: function(event) {
-                  if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
-                  if (event.text === "h") { root.stepSubtitleLanguage(-1); event.accepted = true }
-                  else if (event.text === "l") { root.stepSubtitleLanguage(1); event.accepted = true }
-                  else if (event.text === "j") { subtitleStyle.forceActiveFocus(); event.accepted = true }
-                }
-                KeyNavigation.down: subtitleStyle
-                KeyNavigation.tab: subtitleStyle
-
-                Repeater {
-                  model: root.subtitleLanguageOptions
-
-                  RowSurface {
-                    id: langOption
-                    required property var modelData
-
-                    width: langName.implicitWidth + 24
-                    height: Sizes.row
-                    current: langOption.modelData.code === root.subtitleLanguage
-                    border.width: current && subtitleLanguagePick.activeFocus ? 1 : 0
-                    border.color: theme.accent
-
-                    FontText {
-                      id: langName
-                      anchors.centerIn: parent
-                      value: langOption.modelData.label
-                      font.pixelSize: Sizes.subtitle
-                    }
-
-                    MouseArea {
-                      anchors.fill: parent
-                      onClicked: root.saveSubtitleLanguage(langOption.modelData.code)
-                    }
-                  }
-                }
+                overlay: settingsDropdownOverlay
+                options: root.subtitleLanguageOptions
+                currentCode: root.subtitleLanguage
+                nextItem: subtitleStyle
+                onSelected: function(code) { root.saveSubtitleLanguage(code) }
               }
 
               FontText {
-                value: "字幕样式"
+                value: I18n.t("settings.subtitles.style")
                 font.pixelSize: Sizes.subtitle
               }
 
@@ -1661,13 +1704,13 @@ Window {
                   if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
                   if (event.text === "h") { root.saveBilingual(false); event.accepted = true }
                   else if (event.text === "l") { root.saveBilingual(true); event.accepted = true }
-                  else if (event.text === "k") { subtitleLanguagePick.forceActiveFocus(); event.accepted = true }
+                  else if (event.text === "k") { subtitleLanguageBox.forceActiveFocus(); event.accepted = true }
                 }
-                KeyNavigation.up: subtitleLanguagePick
-                KeyNavigation.backtab: subtitleLanguagePick
+                KeyNavigation.up: subtitleLanguageBox
+                KeyNavigation.backtab: subtitleLanguageBox
 
                 Repeater {
-                  model: ["仅译文", "双语"]
+                  model: [I18n.t("settings.subtitles.translated_only"), I18n.t("settings.subtitles.bilingual")]
 
                   RowSurface {
                     id: style
@@ -1698,14 +1741,14 @@ Window {
               FontText {
                 width: parent.width
                 wrapMode: Text.Wrap
-                value: "选择字幕翻译的目标语言和显示方式，用 ↑ ↓ 切换项目，← → 选择。选仅译文时，还没有译文的字幕先显示原文。"
+                value: I18n.t("settings.subtitles.hint")
                 font.pixelSize: Sizes.bodySmall
                 color: root.dim
               }
             }
 
             SettingsPage {
-              title: "快捷键"
+              title: I18n.t("settings.shortcuts.title")
 
               Grid {
                 columns: 2
@@ -1748,6 +1791,7 @@ Window {
                           id: what
                           x: 84
                           width: parent.width - x
+                          wrapMode: Text.Wrap
                           value: shortcut.modelData[1]
                           font.pixelSize: Sizes.body
                         }
@@ -1759,6 +1803,12 @@ Window {
             }
           }
         }
+      }
+
+      Item {
+        id: settingsDropdownOverlay
+        anchors.fill: parent
+        z: 10
       }
     }
 
@@ -1892,7 +1942,7 @@ Window {
 
           FontText {
             id: promptHint
-            value: root.prompt && root.prompt.choices ? "j / k 选择 · Enter 确认 · Esc 取消" : "Enter 确认 · Esc 取消"
+            value: root.prompt && root.prompt.choices ? I18n.t("prompt.hint_choices") : I18n.t("prompt.hint_confirm")
             font.pixelSize: Sizes.caption
             color: root.dim
           }

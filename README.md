@@ -443,7 +443,7 @@ omarchy pkg add newrss-reader
 
 已知问题：系统时区为 UTC 的机器上，内置 YouTube 播放器可能在约 45 秒时黑屏。停止再播可以重新开始；测试中把系统时区设为所在地后播放正常。
 
-应用开着时，顶栏托盘里有它的图标：左键把窗口提到前面，右键菜单里的「设置」打开设置页。新图标先出现在托盘的折叠区，要常驻顶栏就在托盘的管理列表里把它固定，列表里它叫 `newrss-reader`。关掉窗口应用就退出，图标随之消失。
+应用开着时，顶栏托盘里有它的图标：左键把窗口提到前面，右键菜单里的「设置」打开设置页。界面语言默认跟随系统语言（中文或英文），可在设置的「通用」里切换并立即生效；视频字幕的目标语言和单双语样式可在「字幕」里选择。新图标先出现在托盘的折叠区，要常驻顶栏就在托盘的管理列表里把它固定，列表里它叫 `newrss-reader`。关掉窗口应用就退出，图标随之消失。
 
 图标跟随 Omarchy 的图标集和主题配色：应用启动时发现 `~/.config/omarchy/icons/` 里还没有自己的模板，就把包里的放进去并重画图标，所以第一次启动后图标才换成主题配色。已有的模板不会被覆盖。卸载后模板留在原处，用 `rm ~/.config/omarchy/icons/*/newrss-reader.svg.tpl && omarchy-theme-set-icons` 清掉。
 
@@ -879,7 +879,7 @@ Later versions arrive with `omarchy update`. Starting the app again raises the w
 
 Known issue: on a machine whose system time zone is UTC, the built-in YouTube player may go black after about 45 seconds. Stopping the video and playing it again starts it over; in our tests it played normally once the system time zone was set to the local one.
 
-While the app is open it has an icon in the tray of the top bar: a click brings the window forward, and 「设置」 in its right-click menu opens the settings. A new icon starts in the tray's drawer; pin it from the tray's list, where it is named `newrss-reader`, to keep it on the bar. Closing the window quits the app and the icon goes with it.
+While the app is open it has an icon in the tray of the top bar: a click brings the window forward, and "Settings" in its right-click menu opens the settings. The interface language follows the system language by default (Simplified Chinese or English) and can be switched immediately under Settings -> General; subtitle target language and style are configured under Settings -> Subtitles. A new icon starts in the tray's drawer; pin it from the tray's list, where it is named `newrss-reader`, to keep it on the bar. Closing the window quits the app and the icon goes with it.
 
 The icon follows Omarchy's icon sets and the theme's colors: when the app starts and its templates are not yet in `~/.config/omarchy/icons/`, it puts the packaged ones there and has the icons drawn again, so the themed icon appears after the first start. A template already there is left alone. Removing the package leaves the templates; `rm ~/.config/omarchy/icons/*/newrss-reader.svg.tpl && omarchy-theme-set-icons` clears them.
 

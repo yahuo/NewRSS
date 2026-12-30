@@ -400,8 +400,14 @@
     ".pill{all:unset;position:absolute;top:12px;left:12px;max-width:70%;padding:6px 10px;border-radius:8px;background:#8a5a00e6;color:#fff;" +
     "font:13px/1.5 system-ui,sans-serif;pointer-events:auto;cursor:pointer}.pill[hidden]{display:none}";
 
+  const defaultFailureFormat = "字幕翻译失败：{error}，点击重试";
+  function formatFailure(error, template) {
+    const format = typeof template === "string" && template.includes("{error}") ? template : defaultFailureFormat;
+    return format.replace("{error}", () => String(error));
+  }
+
   // translate(items) takes [{ id, text }] and resolves to { id: translation }.
-  function start(translate, bilingual = false, targetLanguage = "zh-Hans") {
+  function start(translate, bilingual = false, targetLanguage = "zh-Hans", failureFormat = defaultFailureFormat) {
     const id = embeddedVideo(location);
     if (!id) return;
     const target = targetOf(targetLanguage);
@@ -532,7 +538,7 @@
       const native = video.webkitDisplayingFullscreen === true;
       updateNative(video, showing && native);
       if (!showing) return;
-      pill.textContent = `字幕翻译失败：${failure}，点击重试`;
+      pill.textContent = formatFailure(failure, failureFormat);
       const controls = document.querySelector(covered ? ".player-controls-bottom" : ".ytp-chrome-bottom");
       const hidden = covered ? !controls || getComputedStyle(controls).visibility === "hidden" : player.classList.contains("ytp-autohide");
       const height = player.clientHeight;
@@ -556,6 +562,6 @@
 
   globalThis.newrssSubtitles = {
     start, buildCues, buildSentences, translationAt, subtitlePunctuation, findCue, parseTimedText, capture, embeddedVideo,
-    nextBatches, subtitleLines,
+    nextBatches, subtitleLines, formatFailure,
   };
 })();

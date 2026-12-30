@@ -2,6 +2,7 @@
 
 import json
 
+import i18n
 import languages
 import net
 
@@ -45,7 +46,7 @@ def translate(base_url, api_key, model, lines, language="zh-Hans"):
         if line["id"] in known:
             translated.setdefault(line["id"], line["text"])
     if not translated:
-        raise net.FetchError("服务器的回复无效")
+        raise net.FetchError(i18n.t("en", "error.invalid_response"), key="error.invalid_response")
     return translated
 
 
@@ -55,7 +56,7 @@ def models(base_url, api_key):
     try:
         return sorted({model["id"] for model in answer["data"]})
     except (KeyError, TypeError):
-        raise net.FetchError("服务器的回复无效") from None
+        raise net.FetchError(i18n.t("en", "error.invalid_response"), key="error.invalid_response") from None
 
 
 def _lines(reply):

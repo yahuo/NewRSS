@@ -18,6 +18,12 @@ SUPPORTED = (
 NAMES = dict(SUPPORTED)
 DEFAULT = "en"
 
+UI_SUPPORTED = (
+    ("zh-Hans", "简体中文"),
+    ("en", "English"),
+)
+UI_NAMES = dict(UI_SUPPORTED)
+
 
 def _strip_locale(raw):
     """Drop encoding (.UTF-8) and modifier (@euro) from a POSIX locale."""
@@ -93,3 +99,23 @@ def resolve(saved, env=None):
 
 def choices():
     return [{"code": code, "name": label} for code, label in SUPPORTED]
+
+
+def is_ui_supported(code):
+    return isinstance(code, str) and code in UI_NAMES
+
+
+def system_ui_language(env=None):
+    """Resolve the interface language using system_language(): Chinese maps to zh-Hans, everything else to en."""
+    return "zh-Hans" if system_language(env).startswith("zh") else DEFAULT
+
+
+def resolve_ui(saved, env=None):
+    """Resolve a saved interface language setting (empty for system) to zh-Hans or en."""
+    if is_ui_supported(saved):
+        return saved
+    return system_ui_language(env)
+
+
+def ui_choices():
+    return [{"code": code, "name": label} for code, label in UI_SUPPORTED]
