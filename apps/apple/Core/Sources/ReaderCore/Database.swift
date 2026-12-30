@@ -125,8 +125,8 @@ final class Database {
     }
   }
 
-  func feedExists(id: Int64) throws -> Bool {
-    try !query("SELECT 1 FROM feeds WHERE id = ?", [id]) { _ in 1 }.isEmpty
+  func feedMatches(id: Int64, url: String) throws -> Bool {
+    try !query("SELECT 1 FROM feeds WHERE id = ? AND url = ?", [id, url]) { _ in 1 }.isEmpty
   }
 
   /// Synchronizes local feeds with the hosted subscription list in a single transaction.

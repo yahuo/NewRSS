@@ -691,4 +691,178 @@ private final class HostedMockServer: @unchecked Sendable {
     #expect(countLater == countAfterClear)
     #expect(store.feeds.first?.title == "Offline Edit")
   }
+
+  @Test func connectSwitchDoesNotOverwriteConcurrentMutation() async throws {
+    // Two aliases (e.g. IP and hostname) pointing to the same underlying subscription list.
+    let shared = HostedMockServer(host: "hosted-switch-ip.test")
+    let feedURL = "\(shared.base)/a.xml"
+    shared.setFeed("/a.xml", .init(body: Fixtures.rss))
+    shared.setItems([HostedSubscription(url: feedURL, title: "Old Title", folder: "")])
+
+    let aliasHost = "hosted-switch-dns.test"
+    let firstGetStarted = DispatchSemaphore(value: 0)
+    let allowFirstGetFinish = DispatchSemaphore(value: 0)
+    final class Counter: @unchecked Sendable {
+      private let lock = NSLock()
+      private var n = 0
+      func next() -> Int {
+        lock.withLock {
+          n += 1
+          return n
+        }
+      }
+    }
+    let counter = Counter()
+
+    StubProtocol.handle(host: aliasHost) { req in
+      guard req.url?.path == "/api/subscriptions" else { return .init(status: 404) }
+      if counter.next() == 1 {
+        // Capture stale snapshot before rename happens, then pause until after rename completes.
+        let stale = shared.currentItems().map { ["url": $0.url, "title": $0.title, "folder": $0.folder] }
+        firstGetStarted.signal()
+        allowFirstGetFinish.wait()
+        return HostedMockServer.jsonReply(["ok": true, "subscriptions": stale])
+      }
+      let latest = shared.currentItems().map { ["url": $0.url, "title": $0.title, "folder": $0.folder] }
+      return HostedMockServer.jsonReply(["ok": true, "subscriptions": latest])
+    }
+
+    let store = try ReaderStore(
+      databasePath: ":memory:", fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
+    try await store.setSubscriptionURL(shared.opmlURL)
+    let feed = try #require(store.feeds.first)
+
+    let switchTask = Task { try await store.setSubscriptionURL("http://\(aliasHost):8787/subscriptions.opml") }
+    await withCheckedContinuation { continuation in
+      DispatchQueue.global().async {
+        firstGetStarted.wait()
+        continuation.resume()
+      }
+    }
+
+    // Rename completes via the old address while the switch GET is still in flight.
+    await store.rename(feed, to: "New Title")
+    #expect(store.feeds.first?.title == "New Title")
+
+    allowFirstGetFinish.signal()
+    try await switchTask.value
+
+    // Switching must not overwrite the rename with the stale GET snapshot.
+    #expect(store.subscriptionURL == "http://\(aliasHost):8787/subscriptions.opml")
+    #expect(store.feeds.first?.title == "New Title")
+  }
+
+  @Test func supersededConnectCallIsDiscarded() async throws {
+    let serverA = HostedMockServer(host: "hosted-ticket-a.test")
+    let feedA = "\(serverA.base)/a.xml"
+    serverA.setFeed("/a.xml", .init(body: Fixtures.rss))
+    serverA.setItems([HostedSubscription(url: feedA, title: "A", folder: "")])
+
+    let serverB = HostedMockServer(host: "hosted-ticket-b.test")
+    let feedB = "\(serverB.base)/b.xml"
+    serverB.setFeed("/b.xml", .init(body: Fixtures.atom))
+    serverB.setItems([HostedSubscription(url: feedB, title: "B", folder: "")])
+
+    let aStarted = DispatchSemaphore(value: 0)
+    let allowAFinish = DispatchSemaphore(value: 0)
+    serverA.setOverride { req in
+      guard req.url?.path == "/api/subscriptions" else { return nil }
+      aStarted.signal()
+      allowAFinish.wait()
+      return HostedMockServer.jsonReply([
+        "ok": true, "subscriptions": [["url": feedA, "title": "A", "folder": ""]],
+      ])
+    }
+
+    let bStarted = DispatchSemaphore(value: 0)
+    let allowBFinish = DispatchSemaphore(value: 0)
+    serverB.setOverride { req in
+      guard req.url?.path == "/api/subscriptions" else { return nil }
+      bStarted.signal()
+      allowBFinish.wait()
+      return HostedMockServer.jsonReply([
+        "ok": true, "subscriptions": [["url": feedB, "title": "B", "folder": ""]],
+      ])
+    }
+
+    let store = try ReaderStore(
+      databasePath: ":memory:", fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
+
+    let taskA = Task { try await store.setSubscriptionURL(serverA.opmlURL) }
+    await withCheckedContinuation { continuation in
+      DispatchQueue.global().async {
+        aStarted.wait()
+        continuation.resume()
+      }
+    }
+
+    let taskB = Task { try await store.setSubscriptionURL(serverB.opmlURL) }
+    await withCheckedContinuation { continuation in
+      DispatchQueue.global().async {
+        bStarted.wait()
+        continuation.resume()
+      }
+    }
+
+    // Even if A finishes before B, A is superseded and must not be saved.
+    allowAFinish.signal()
+    try await taskA.value
+    #expect(store.subscriptionURL.isEmpty)
+    #expect(store.feeds.isEmpty)
+
+    allowBFinish.signal()
+    try await taskB.value
+    #expect(store.subscriptionURL == serverB.opmlURL)
+    #expect(store.feeds.map(\.url) == [feedB])
+  }
+
+  @Test func staleFeedFetchDoesNotPolluteNewFeedReusingSQLiteID() async throws {
+    let server = HostedMockServer(host: "hosted-id-reuse.test")
+    let feedA = "\(server.base)/a.xml"
+    let feedB = "\(server.base)/b.xml"
+    server.setFeed("/a.xml", .init(body: Fixtures.rss))
+    server.setFeed("/b.xml", .init(body: Fixtures.atom))
+
+    let store = try ReaderStore(
+      databasePath: ":memory:", fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
+    try await store.addFeed(feedA)
+    let idA = try #require(store.feeds.first?.id)
+
+    let fetchAStarted = DispatchSemaphore(value: 0)
+    let allowFetchAFinish = DispatchSemaphore(value: 0)
+    server.setOverride { req in
+      guard req.url?.path == "/a.xml" else { return nil }
+      fetchAStarted.signal()
+      allowFetchAFinish.wait()
+      return StubProtocol.Response(body: Fixtures.rss)
+    }
+
+    let refreshTask = Task { await store.refreshAll() }
+    await withCheckedContinuation { continuation in
+      DispatchQueue.global().async {
+        fetchAStarted.wait()
+        continuation.resume()
+      }
+    }
+
+    // Connect to empty list (deletes A), then clear and add B so SQLite reuses idA for B.
+    server.setItems([])
+    try await store.setSubscriptionURL(server.opmlURL)
+    #expect(store.feeds.isEmpty)
+
+    try await store.setSubscriptionURL("")
+    try await store.addFeed(feedB)
+    let idB = try #require(store.feeds.first?.id)
+    #expect(idB == idA)
+    let titlesBefore = store.entries.map(\.title)
+
+    allowFetchAFinish.signal()
+    await refreshTask.value
+
+    // Feed B must only have its own Atom entries, never A's RSS entries.
+    store.show(.feed(idB))
+    #expect(store.feeds.count == 1)
+    #expect(store.feeds.first?.url == feedB)
+    #expect(store.entries.map(\.title) == titlesBefore)
+  }
 }

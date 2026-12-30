@@ -52,9 +52,7 @@ private struct OPMLPanels: ViewModifier {
           notice = added == 0
             ? AppStrings.string("没有新的订阅", locale: locale)
             : AppStrings.string("已导入 \(added) 个订阅", locale: locale)
-          if added > 0 {
-            await store.refreshAll()
-          }
+          await store.refreshAll()
         } catch {
           notice = store.localizedDescription(for: error)
         }

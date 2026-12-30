@@ -46,8 +46,12 @@ public final class ReaderStore {
   private var syncWanted = false
   /// Incremented whenever the hosted subscription URL changes or is cleared, invalidating in-flight requests.
   private var subscriptionEpoch: UInt64 = 0
+  /// Incremented whenever a new `setSubscriptionURL` call starts so superseded connect calls are discarded.
+  private var subscriptionConfigTicket: UInt64 = 0
   /// Incremented whenever a hosted subscription mutation is applied locally.
   private var subscriptionMutationGen: UInt64 = 0
+  /// Number of hosted subscription write operations currently queued or running.
+  private var activeHostedMutations = 0
   /// Serializes hosted subscription syncs and mutations so earlier GETs cannot overwrite later edits.
   private var subscriptionQueueTail: Task<Void, Never>?
   /// Newly added feed ids waiting to be fetched if a refresh was already running.
@@ -369,6 +373,9 @@ public final class ReaderStore {
     let normalized = try HostedSubscriptions.normalize(input)
     guard normalized != subscriptionURL else { return }
 
+    subscriptionConfigTicket &+= 1
+    let ticket = subscriptionConfigTicket
+
     if normalized.isEmpty {
       subscriptionEpoch &+= 1
       try database.setSetting("subscriptions.url", "")
@@ -379,8 +386,26 @@ public final class ReaderStore {
 
     let base = HostedSubscriptions.apiBase(for: normalized)
     let startEpoch = subscriptionEpoch
+    let startMutationGen = subscriptionMutationGen
     let items = try await fetcher.hostedSubscriptions(base: base)
-    guard subscriptionEpoch == startEpoch else { return }
+    guard ticket == subscriptionConfigTicket, subscriptionEpoch == startEpoch else { return }
+
+    if activeHostedMutations > 0 || subscriptionMutationGen != startMutationGen {
+      let insertedIDs: [Int64]? = try await runSerializedSubscription {
+        guard ticket == self.subscriptionConfigTicket, self.subscriptionEpoch == startEpoch else { return nil }
+        let latest = try await self.fetcher.hostedSubscriptions(base: base)
+        guard ticket == self.subscriptionConfigTicket, self.subscriptionEpoch == startEpoch else { return nil }
+        self.subscriptionEpoch &+= 1
+        let (insertedIDs, _) = try self.applyHostedList(latest, settingURL: normalized)
+        self.subscriptionURL = normalized
+        self.subscriptionsSyncError = nil
+        return insertedIDs
+      }
+      if let insertedIDs, !insertedIDs.isEmpty {
+        Task { await self.refreshFeeds(ids: insertedIDs) }
+      }
+      return
+    }
 
     subscriptionEpoch &+= 1
     let (insertedIDs, _) = try applyHostedList(items, settingURL: normalized)
@@ -389,6 +414,15 @@ public final class ReaderStore {
     if !insertedIDs.isEmpty {
       Task { await self.refreshFeeds(ids: insertedIDs) }
     }
+  }
+
+  /// Runs a hosted subscription write operation in FIFO order while tracking active writes.
+  private func runSerializedMutation<T: Sendable>(
+    _ operation: @escaping @MainActor () async throws -> T
+  ) async throws -> T {
+    activeHostedMutations += 1
+    defer { activeHostedMutations -= 1 }
+    return try await runSerializedSubscription(operation)
   }
 
   /// Runs a hosted subscription operation in FIFO order without blocking the main thread during network I/O.
@@ -533,7 +567,7 @@ public final class ReaderStore {
       let host = URL(string: fetched.url)?.host ?? fetched.url
       let title = fetched.feed.title.isEmpty ? host : fetched.feed.title
       let item = HostedSubscription(url: fetched.url, title: title, folder: trimmedFolder)
-      try await runSerializedSubscription {
+      try await runSerializedMutation {
         guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return }
         let base = HostedSubscriptions.apiBase(for: self.subscriptionURL)
         let reply = try await self.fetcher.addHostedSubscriptions([item], base: base)
@@ -558,7 +592,7 @@ public final class ReaderStore {
     case .list(let list):
       let items = Self.hostedItems(from: list, defaultFolder: trimmedFolder)
       guard !items.isEmpty else { throw ReaderError.alreadySubscribed }
-      try await runSerializedSubscription {
+      try await runSerializedMutation {
         guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return }
         let base = HostedSubscriptions.apiBase(for: self.subscriptionURL)
         let reply = try await self.fetcher.addHostedSubscriptions(items, base: base)
@@ -590,7 +624,7 @@ public final class ReaderStore {
     }
     let startEpoch = subscriptionEpoch
     do {
-      try await runSerializedSubscription {
+      try await runSerializedMutation {
         guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return }
         guard let current = self.feeds.first(where: { $0.id == feed.id }) else { return }
         let base = HostedSubscriptions.apiBase(for: self.subscriptionURL)
@@ -617,7 +651,7 @@ public final class ReaderStore {
     }
     let startEpoch = subscriptionEpoch
     do {
-      try await runSerializedSubscription {
+      try await runSerializedMutation {
         guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return }
         guard let current = self.feeds.first(where: { $0.id == feed.id }) else { return }
         let base = HostedSubscriptions.apiBase(for: self.subscriptionURL)
@@ -646,7 +680,7 @@ public final class ReaderStore {
     }
     let startEpoch = subscriptionEpoch
     do {
-      try await runSerializedSubscription {
+      try await runSerializedMutation {
         guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return }
         let targets = self.feeds.filter { $0.folder == folder }
         guard !targets.isEmpty else { return }
@@ -679,7 +713,7 @@ public final class ReaderStore {
     }
     let startEpoch = subscriptionEpoch
     do {
-      try await runSerializedSubscription {
+      try await runSerializedMutation {
         guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return }
         guard let current = self.feeds.first(where: { $0.id == feed.id }) else { return }
         let base = HostedSubscriptions.apiBase(for: self.subscriptionURL)
@@ -704,7 +738,7 @@ public final class ReaderStore {
     let items = Self.hostedItems(from: list, defaultFolder: "")
     guard !items.isEmpty else { return 0 }
     let startEpoch = subscriptionEpoch
-    return try await runSerializedSubscription {
+    return try await runSerializedMutation {
       guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return 0 }
       let base = HostedSubscriptions.apiBase(for: self.subscriptionURL)
       let reply = try await self.fetcher.addHostedSubscriptions(items, base: base)
@@ -802,7 +836,7 @@ public final class ReaderStore {
         return .failure(error)
       }
     } finish: { state, result in
-      apply(result, feedID: state.id)
+      apply(result, feedID: state.id, feedURL: state.url)
     }
     attempt {
       feeds = try database.feeds()
@@ -826,7 +860,9 @@ public final class ReaderStore {
         return .failure(error)
       }
     } finish: { feed, result in
-      guard case .success(let icon) = result else { return }
+      guard case .success(let icon) = result, (try? database.feedMatches(id: feed.id, url: feed.url)) == true else {
+        return
+      }
       try? database.setIcon(feedID: feed.id, icon ?? Data())
       icons[feed.id] = icon
     }
@@ -852,9 +888,9 @@ public final class ReaderStore {
     }
   }
 
-  private func apply(_ result: Result<FetchedFeed?, any Error>, feedID: Int64) {
+  private func apply(_ result: Result<FetchedFeed?, any Error>, feedID: Int64, feedURL: String) {
     do {
-      guard try database.feedExists(id: feedID) else { return }
+      guard try database.feedMatches(id: feedID, url: feedURL) else { return }
       switch result {
       case .success(let fetched?): try store(fetched, feedID: feedID)
       case .success(nil): try database.recordNotModified(feedID: feedID)
