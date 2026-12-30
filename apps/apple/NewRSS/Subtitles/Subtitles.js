@@ -295,7 +295,8 @@
   }
 
   const playerStyle = "#movie_player[data-newrss-subtitles] .ytp-caption-window-container{opacity:0!important}";
-  const viewStyle = ":host{all:initial!important;position:absolute!important;inset:0!important;z-index:41!important;display:block!important;pointer-events:none!important}" +
+  // Fixed, because YouTube pads its body by the safe area of the iPhone, past the edge of the player.
+  const viewStyle = ":host{all:initial!important;position:fixed!important;inset:0!important;z-index:41!important;display:block!important;pointer-events:none!important}" +
     ".box{position:absolute;left:4%;right:4%;display:flex;flex-direction:column;align-items:center;gap:.12em;" +
     "font:500 20px/1.35 'PingFang SC','Noto Sans CJK SC',sans-serif;text-align:center;transition:bottom .2s}" +
     ".box[hidden],.line:empty{display:none}.line{max-width:100%;overflow-wrap:anywhere}" +
