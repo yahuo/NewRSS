@@ -441,6 +441,8 @@ omarchy pkg add newrss-reader
 
 之后用 `omarchy update` 更新。从应用启动器打开 NewRSS，或执行 `newrss-reader`；应用已经开着时，再次启动只会把它的窗口提到前面。网页在 Omarchy 的 web app 窗口里打开，视频在文章里直接播放（`v` 或点封面，播放器自带全屏按钮，`Esc` 退出全屏）。按 `b` 或文章列表左上角的按钮在三栏和两栏（收起订阅栏）之间切换；快捷键列在设置页（`,`）里。
 
+已知问题：系统时区为 UTC 的机器上，内置 YouTube 播放器可能在约 45 秒时黑屏。停止再播可以重新开始；测试中把系统时区设为所在地后播放正常。
+
 应用开着时，顶栏托盘里有它的图标：左键把窗口提到前面，右键菜单里的「设置」打开设置页。新图标先出现在托盘的折叠区，要常驻顶栏就在托盘的管理列表里把它固定，列表里它叫 `newrss-reader`。关掉窗口应用就退出，图标随之消失。
 
 图标跟随 Omarchy 的图标集和主题配色：应用启动时发现 `~/.config/omarchy/icons/` 里还没有自己的模板，就把包里的放进去并重画图标，所以第一次启动后图标才换成主题配色。已有的模板不会被覆盖。卸载后模板留在原处，用 `rm ~/.config/omarchy/icons/*/newrss-reader.svg.tpl && omarchy-theme-set-icons` 清掉。
@@ -874,6 +876,8 @@ newrss-reader   # or open NewRSS from the app launcher
 ```
 
 Later versions arrive with `omarchy update`. Starting the app again raises the window that is already open. Pages open in an Omarchy web app window, and videos play inside their articles (`v` or a click on the picture; the player has its own full-screen button, and `Esc` leaves full screen). `b`, or the button at the top left of the article list, switches between three columns and two (the subscriptions folded away); the other shortcuts are listed in the settings (`,`).
+
+Known issue: on a machine whose system time zone is UTC, the built-in YouTube player may go black after about 45 seconds. Stopping the video and playing it again starts it over; in our tests it played normally once the system time zone was set to the local one.
 
 While the app is open it has an icon in the tray of the top bar: a click brings the window forward, and 「设置」 in its right-click menu opens the settings. A new icon starts in the tray's drawer; pin it from the tray's list, where it is named `newrss-reader`, to keep it on the bar. Closing the window quits the app and the icon goes with it.
 
