@@ -15,7 +15,7 @@ public enum OPML {
     return delegate.feeds
   }
 
-  public static func export(_ feeds: [Feed]) -> Data {
+  public static func export(_ feeds: [Feed], folderOrder: [String]? = nil) -> Data {
     func outline(_ feed: Feed, indent: String) -> String {
       var line = "\(indent)<outline type=\"rss\" text=\"\(HTMLText.escape(feed.title))\""
       line += " title=\"\(HTMLText.escape(feed.title))\" xmlUrl=\"\(HTMLText.escape(feed.url))\""
@@ -27,7 +27,7 @@ public enum OPML {
     for feed in feeds where feed.folder.isEmpty {
       body += outline(feed, indent: "    ")
     }
-    for folder in Set(feeds.map(\.folder)).subtracting([""]).sorted() {
+    for folder in FolderOrder.ordered(from: feeds, saved: folderOrder) {
       let name = HTMLText.escape(folder)
       body += "    <outline text=\"\(name)\" title=\"\(name)\">\n"
       for feed in feeds where feed.folder == folder {

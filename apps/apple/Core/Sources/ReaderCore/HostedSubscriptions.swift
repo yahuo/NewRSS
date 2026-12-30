@@ -29,37 +29,51 @@ enum HostedSubscriptions {
   }
 }
 
+struct HostedSubscriptionList: Sendable {
+  let subscriptions: [HostedSubscription]
+  /// `nil` when talking to an older server that does not return `folders`.
+  let folders: [String]?
+}
+
 extension FeedFetcher {
   /// Reads the hosted subscriptions JSON from `GET <base>/api/subscriptions`.
-  func hostedSubscriptions(base: String) async throws -> [HostedSubscription] {
+  func hostedSubscriptions(base: String) async throws -> HostedSubscriptionList {
     let reply = try await hostedRequest("GET", "\(base)/api/subscriptions")
-    return reply.subscriptions
+    return HostedSubscriptionList(subscriptions: reply.subscriptions, folders: reply.folders)
   }
 
   /// Adds missing subscriptions via `POST <base>/api/subscriptions`.
   func addHostedSubscriptions(_ items: [HostedSubscription], base: String) async throws -> (
-    added: Int, subscriptions: [HostedSubscription]
+    added: Int, list: HostedSubscriptionList
   ) {
     let reply = try await hostedRequest(
       "POST", "\(base)/api/subscriptions", body: HostedSubscriptionsPayload(subscriptions: items),
       requireAdded: true)
-    return (reply.added ?? 0, reply.subscriptions)
+    return (reply.added ?? 0, HostedSubscriptionList(subscriptions: reply.subscriptions, folders: reply.folders))
   }
 
   /// Updates title and folder of existing subscriptions via `PUT <base>/api/subscriptions`.
-  func updateHostedSubscriptions(_ items: [HostedSubscription], base: String) async throws -> [HostedSubscription] {
+  func updateHostedSubscriptions(_ items: [HostedSubscription], base: String) async throws -> HostedSubscriptionList {
     let reply = try await hostedRequest(
       "PUT", "\(base)/api/subscriptions", body: HostedSubscriptionsPayload(subscriptions: items))
-    return reply.subscriptions
+    return HostedSubscriptionList(subscriptions: reply.subscriptions, folders: reply.folders)
+  }
+
+  /// Updates folder order via `PUT <base>/api/subscriptions/folders`.
+  func updateHostedFolderOrder(_ folders: [String], base: String) async throws -> HostedSubscriptionList {
+    let reply = try await hostedRequest(
+      "PUT", "\(base)/api/subscriptions/folders", body: HostedFoldersPayload(folders: folders),
+      requireFolders: true)
+    return HostedSubscriptionList(subscriptions: reply.subscriptions, folders: reply.folders)
   }
 
   /// Deletes one subscription via `DELETE <base>/api/subscriptions?url=<percent-encoded>`.
-  func deleteHostedSubscription(url: String, base: String) async throws -> [HostedSubscription] {
+  func deleteHostedSubscription(url: String, base: String) async throws -> HostedSubscriptionList {
     guard let encoded = url.addingPercentEncoding(withAllowedCharacters: Self.hostedQueryUnreserved) else {
       throw ReaderError.invalidURL
     }
     let reply = try await hostedRequest("DELETE", "\(base)/api/subscriptions?url=\(encoded)")
-    return reply.subscriptions
+    return HostedSubscriptionList(subscriptions: reply.subscriptions, folders: reply.folders)
   }
 
   /// RFC 3986 unreserved characters only, ensuring `&`, `+`, `?`, `#`, etc. are all percent-encoded.
@@ -67,7 +81,8 @@ extension FeedFetcher {
     charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
 
   private func hostedRequest(
-    _ method: String, _ address: String, body: HostedSubscriptionsPayload? = nil, requireAdded: Bool = false
+    _ method: String, _ address: String, body: (any Encodable)? = nil,
+    requireAdded: Bool = false, requireFolders: Bool = false
   ) async throws -> HostedSubscriptionsReply {
     guard let url = URL(string: address) else { throw ReaderError.invalidURL }
     var request = URLRequest(url: url)
@@ -76,7 +91,7 @@ extension FeedFetcher {
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     if let body {
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-      request.httpBody = try JSONEncoder().encode(body)
+      request.httpBody = try JSONEncoder().encode(AnyEncodable(body))
     }
 
     let (data, response) = try await session.data(for: request)
@@ -87,7 +102,7 @@ extension FeedFetcher {
       }
       throw ReaderError.http(http.statusCode)
     }
-    return try Self.decodeHostedReply(from: data, requireAdded: requireAdded)
+    return try Self.decodeHostedReply(from: data, requireAdded: requireAdded, requireFolders: requireFolders)
   }
 
   private static func serverErrorMessage(from data: Data) -> String? {
@@ -98,7 +113,9 @@ extension FeedFetcher {
     return trimmed.isEmpty ? nil : trimmed
   }
 
-  private static func decodeHostedReply(from data: Data, requireAdded: Bool) throws -> HostedSubscriptionsReply {
+  private static func decodeHostedReply(
+    from data: Data, requireAdded: Bool, requireFolders: Bool
+  ) throws -> HostedSubscriptionsReply {
     guard let raw = try? JSONSerialization.jsonObject(with: data),
       let object = raw as? [String: Any]
     else { throw ReaderError.badReply }
@@ -131,6 +148,26 @@ extension FeedFetcher {
       subscriptions.append(HostedSubscription(url: url, title: title, folder: folder))
     }
 
+    var folders: [String]?
+    if let rawFoldersValue = object["folders"] {
+      guard let rawFolders = rawFoldersValue as? [Any] else {
+        throw ReaderError.badReply
+      }
+      var parsed: [String] = []
+      parsed.reserveCapacity(rawFolders.count)
+      for element in rawFolders {
+        guard let folder = element as? String,
+          !folder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+          throw ReaderError.badReply
+        }
+        parsed.append(folder)
+      }
+      folders = parsed
+    } else if requireFolders {
+      throw ReaderError.badReply
+    }
+
     var added: Int?
     if requireAdded {
       guard let addedNumber = object["added"] as? NSNumber,
@@ -143,7 +180,17 @@ extension FeedFetcher {
       added = addedNumber.intValue
     }
 
-    return HostedSubscriptionsReply(subscriptions: subscriptions, added: added)
+    return HostedSubscriptionsReply(subscriptions: subscriptions, folders: folders, added: added)
+  }
+}
+
+private struct AnyEncodable: Encodable {
+  private let encodeBody: (Encoder) throws -> Void
+  init(_ value: any Encodable) {
+    encodeBody = value.encode(to:)
+  }
+  func encode(to encoder: Encoder) throws {
+    try encodeBody(encoder)
   }
 }
 
@@ -151,7 +198,12 @@ private struct HostedSubscriptionsPayload: Encodable {
   let subscriptions: [HostedSubscription]
 }
 
+private struct HostedFoldersPayload: Encodable {
+  let folders: [String]
+}
+
 private struct HostedSubscriptionsReply {
   let subscriptions: [HostedSubscription]
+  let folders: [String]?
   let added: Int?
 }

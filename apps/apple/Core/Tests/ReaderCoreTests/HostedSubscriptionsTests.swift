@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 
 @testable import ReaderCore
@@ -11,12 +12,16 @@ private final class HostedMockServer: @unchecked Sendable {
 
   private let lock = NSLock()
   private var items: [HostedSubscription] = []
+  private var savedFolders: [String]?
+  private var omitFoldersField = false
   private var nextOverride: (@Sendable (URLRequest) -> StubProtocol.Response?)?
   private var feedBodies: [String: StubProtocol.Response] = [:]
 
-  init(host: String, initial: [HostedSubscription] = []) {
+  init(host: String, initial: [HostedSubscription] = [], folders: [String]? = nil, omitFolders: Bool = false) {
     self.host = host
     self.items = initial
+    self.savedFolders = folders
+    self.omitFoldersField = omitFolders
     StubProtocol.handle(host: host) { [weak self] request in
       guard let self else { return StubProtocol.Response(status: 500) }
       return self.respond(to: request)
@@ -27,8 +32,20 @@ private final class HostedMockServer: @unchecked Sendable {
     lock.withLock { items = list }
   }
 
+  func setFolders(_ folders: [String]?) {
+    lock.withLock { savedFolders = folders }
+  }
+
+  func setOmitFolders(_ omit: Bool) {
+    lock.withLock { omitFoldersField = omit }
+  }
+
   func currentItems() -> [HostedSubscription] {
     lock.withLock { items }
+  }
+
+  func currentFolders() -> [String] {
+    lock.withLock { computeFoldersLocked() }
   }
 
   func setOverride(_ block: (@Sendable (URLRequest) -> StubProtocol.Response?)?) {
@@ -39,12 +56,54 @@ private final class HostedMockServer: @unchecked Sendable {
     lock.withLock { feedBodies[path] = response }
   }
 
+  private func computeFoldersLocked() -> [String] {
+    let existing = Set(items.map(\.folder)).subtracting([""])
+    return FolderOrder.ordered(existing: existing, saved: savedFolders)
+  }
+
+  private func replyWithFolders(_ base: [String: Any], folders: [String], omit: Bool) -> StubProtocol.Response {
+    var payload = base
+    if !omit { payload["folders"] = folders }
+    return Self.jsonReply(payload)
+  }
+
   private func respond(to request: URLRequest) -> StubProtocol.Response {
     if let override = lock.withLock({ nextOverride }), let custom = override(request) {
       return custom
     }
 
     guard let url = request.url else { return .init(status: 400) }
+    if url.path == "/api/subscriptions/folders" {
+      if lock.withLock({ omitFoldersField }) {
+        return .init(status: 404, body: "Not Found")
+      }
+      guard request.httpMethod == "PUT" else { return .init(status: 405) }
+      guard let body = request.httpBody,
+        let payload = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+        let rawFolders = payload["folders"] as? [Any]
+      else {
+        return Self.jsonReply(["ok": false, "error": "folders must be an array"], status: 400)
+      }
+      var requested: [String] = []
+      for element in rawFolders {
+        guard let name = element as? String else {
+          return Self.jsonReply(["ok": false, "error": "folder must be a string"], status: 400)
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+          return Self.jsonReply(["ok": false, "error": "folder cannot be empty"], status: 400)
+        }
+        requested.append(trimmed)
+      }
+      let (folders, list) = lock.withLock { () -> ([String], [HostedSubscription]) in
+        let current = computeFoldersLocked()
+        let next = FolderOrder.normalized(requested, current: current)
+        savedFolders = next
+        return (next, items)
+      }
+      return Self.jsonReply(["ok": true, "folders": folders, "subscriptions": Self.encode(list)])
+    }
+
     if url.path != "/api/subscriptions" {
       let key = url.query.map { "\(url.path)?\($0)" } ?? url.path
       if let feed = lock.withLock({ feedBodies[key] ?? feedBodies[url.path] }) {
@@ -55,8 +114,8 @@ private final class HostedMockServer: @unchecked Sendable {
 
     switch request.httpMethod {
     case "GET":
-      let list = lock.withLock { items }
-      return Self.jsonReply(["ok": true, "subscriptions": Self.encode(list)])
+      let (list, folders, omit) = lock.withLock { (items, computeFoldersLocked(), omitFoldersField) }
+      return replyWithFolders(["ok": true, "subscriptions": Self.encode(list)], folders: folders, omit: omit)
 
     case "POST":
       guard let body = request.httpBody,
@@ -65,8 +124,9 @@ private final class HostedMockServer: @unchecked Sendable {
       else {
         return Self.jsonReply(["ok": false, "error": "invalid payload"], status: 400)
       }
-      let (added, list) = lock.withLock { () -> (Int, [HostedSubscription]) in
+      let (added, list, folders, omit) = lock.withLock { () -> (Int, [HostedSubscription], [String], Bool) in
         var added = 0
+        var addedFolders: [String] = []
         for raw in incoming {
           guard let subURL = raw["url"] as? String else { continue }
           let title = (raw["title"] as? String) ?? subURL
@@ -74,11 +134,17 @@ private final class HostedMockServer: @unchecked Sendable {
           if !items.contains(where: { $0.url == subURL }) {
             items.append(HostedSubscription(url: subURL, title: title.isEmpty ? subURL : title, folder: folder))
             added += 1
+            if !folder.isEmpty { addedFolders.append(folder) }
           }
         }
-        return (added, items)
+        if let saved = savedFolders, added > 0 {
+          savedFolders = FolderOrder.afterInsert(
+            saved: saved, addedFolders: addedFolders, existingFolders: Set(items.map(\.folder)).subtracting([""]))
+        }
+        return (added, items, computeFoldersLocked(), omitFoldersField)
       }
-      return Self.jsonReply(["ok": true, "added": added, "subscriptions": Self.encode(list)])
+      return replyWithFolders(
+        ["ok": true, "added": added, "subscriptions": Self.encode(list)], folders: folders, omit: omit)
 
     case "PUT":
       guard let body = request.httpBody,
@@ -87,8 +153,10 @@ private final class HostedMockServer: @unchecked Sendable {
       else {
         return Self.jsonReply(["ok": false, "error": "invalid payload"], status: 400)
       }
-      let (updated, list) = lock.withLock { () -> (Int, [HostedSubscription]) in
+      let (updated, list, folders, omit) = lock.withLock { () -> (Int, [HostedSubscription], [String], Bool) in
+        let beforeByID = Dictionary(uniqueKeysWithValues: items.enumerated().map { (Int64($0.offset), $0.element.folder) })
         var updated = 0
+        var movedFolders: [String] = []
         for raw in incoming {
           guard let subURL = raw["url"] as? String,
             let title = raw["title"] as? String,
@@ -98,11 +166,18 @@ private final class HostedMockServer: @unchecked Sendable {
             items[idx].title = title.isEmpty ? subURL : title
             items[idx].folder = folder
             updated += 1
+            if !folder.isEmpty { movedFolders.append(folder) }
           }
         }
-        return (updated, items)
+        if let saved = savedFolders, updated > 0 {
+          let afterByID = Dictionary(uniqueKeysWithValues: items.enumerated().map { (Int64($0.offset), $0.element.folder) })
+          savedFolders = FolderOrder.afterUpdate(
+            saved: saved, beforeByID: beforeByID, afterByID: afterByID, newFoldersInOrder: movedFolders)
+        }
+        return (updated, items, computeFoldersLocked(), omitFoldersField)
       }
-      return Self.jsonReply(["ok": true, "updated": updated, "subscriptions": Self.encode(list)])
+      return replyWithFolders(
+        ["ok": true, "updated": updated, "subscriptions": Self.encode(list)], folders: folders, omit: omit)
 
     case "DELETE":
       guard let rawQuery = url.query, rawQuery.hasPrefix("url=") else {
@@ -111,12 +186,18 @@ private final class HostedMockServer: @unchecked Sendable {
       let encoded = String(rawQuery.dropFirst(4))
       // Match Express query decoding (`+` becomes space when unencoded, `%2B` becomes `+`).
       let decoded = encoded.replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? ""
-      let (deleted, list) = lock.withLock { () -> (Int, [HostedSubscription]) in
+      let (deleted, list, folders, omit) = lock.withLock { () -> (Int, [HostedSubscription], [String], Bool) in
         let before = items.count
         items.removeAll { $0.url == decoded }
-        return (before - items.count, items)
+        let deleted = before - items.count
+        if deleted > 0, let saved = savedFolders {
+          let existing = Set(items.map(\.folder)).subtracting([""])
+          savedFolders = saved.filter { existing.contains($0) }
+        }
+        return (deleted, items, computeFoldersLocked(), omitFoldersField)
       }
-      return Self.jsonReply(["ok": true, "deleted": deleted, "subscriptions": Self.encode(list)])
+      return replyWithFolders(
+        ["ok": true, "deleted": deleted, "subscriptions": Self.encode(list)], folders: folders, omit: omit)
 
     default:
       return .init(status: 405)
@@ -280,6 +361,9 @@ private final class HostedMockServer: @unchecked Sendable {
       ("item wrong title type", HostedMockServer.jsonReply(["ok": true, "subscriptions": [["url": "https://a.test", "title": 123, "folder": ""]]])),
       ("item empty url", HostedMockServer.jsonReply(["ok": true, "subscriptions": [["url": "", "title": "A", "folder": ""]]])),
       ("item null folder", HostedMockServer.jsonReply(["ok": true, "subscriptions": [["url": "https://a.test", "title": "A", "folder": NSNull()]]])),
+      ("folders not array", HostedMockServer.jsonReply(["ok": true, "subscriptions": [], "folders": "Tech"])),
+      ("folders wrong element", HostedMockServer.jsonReply(["ok": true, "subscriptions": [], "folders": [123]])),
+      ("folders blank element", HostedMockServer.jsonReply(["ok": true, "subscriptions": [], "folders": ["  "]])),
     ]
 
     // During initial connect: fails without saving URL, local feeds unchanged.
@@ -961,5 +1045,393 @@ private final class HostedMockServer: @unchecked Sendable {
     #expect(store.feeds.first?.url == unicodeURL)
     #expect(server.currentItems().count == 1)
     #expect(server.currentItems().first?.url == unicodeURL)
+  }
+
+  @Test func hostedFolderOrderFollowsServerAndRollsBackOnFailure() async throws {
+    let server = HostedMockServer(
+      host: "hosted-folder-order.test",
+      initial: [
+        HostedSubscription(url: "http://hosted-folder-order.test:8787/a.xml", title: "A", folder: "Alpha"),
+        HostedSubscription(url: "http://hosted-folder-order.test:8787/b.xml", title: "B", folder: "Beta"),
+        HostedSubscription(url: "http://hosted-folder-order.test:8787/c.xml", title: "C", folder: "Gamma"),
+        HostedSubscription(url: "http://hosted-folder-order.test:8787/u.xml", title: "Ungrouped", folder: ""),
+      ],
+      folders: ["Gamma", "Alpha", "Beta"]
+    )
+    for path in ["/a.xml", "/b.xml", "/c.xml", "/d.xml", "/u.xml"] {
+      server.setFeed(path, .init(body: Fixtures.rss))
+    }
+
+    let store = try ReaderStore(
+      databasePath: ":memory:", fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
+    try await store.setSubscriptionURL(server.opmlURL)
+    #expect(store.folders == ["Gamma", "Alpha", "Beta"])
+
+    // Reorder writes to PUT /api/subscriptions/folders and adopts server response.
+    await store.reorderFolders(["Beta", "Gamma", "Alpha"])
+    #expect(store.folders == ["Beta", "Gamma", "Alpha"])
+    #expect(server.currentFolders() == ["Beta", "Gamma", "Alpha"])
+
+    // Exported OPML preserves the same folder order with ungrouped feeds first.
+    let exportedXML = String(decoding: store.exportOPML(), as: UTF8.self)
+    let uPos = try #require(exportedXML.range(of: "xmlUrl=\"\(server.base)/u.xml\"")).lowerBound
+    let betaPos = try #require(exportedXML.range(of: "title=\"Beta\"")).lowerBound
+    let gammaPos = try #require(exportedXML.range(of: "title=\"Gamma\"")).lowerBound
+    let alphaPos = try #require(exportedXML.range(of: "title=\"Alpha\"")).lowerBound
+    #expect(uPos < betaPos)
+    #expect(betaPos < gammaPos)
+    #expect(gammaPos < alphaPos)
+
+    // Subsequent add / renameFolder / delete follow server's folders response.
+    try await store.addFeed("\(server.base)/d.xml", folder: "Delta")
+    #expect(store.folders == ["Beta", "Gamma", "Alpha", "Delta"])
+
+    await store.renameFolder("Gamma", to: "Gamma2")
+    #expect(store.folders == ["Beta", "Gamma2", "Alpha", "Delta"])
+
+    let deltaFeed = try #require(store.feeds.first { $0.folder == "Delta" })
+    await store.delete(deltaFeed)
+    #expect(store.folders == ["Beta", "Gamma2", "Alpha"])
+
+    // Refresh follows remote reorder made by another client.
+    server.setFolders(["Alpha", "Beta", "Gamma2"])
+    await store.refreshAll()
+    #expect(store.folders == ["Alpha", "Beta", "Gamma2"])
+
+    // Failure on PUT /api/subscriptions/folders keeps local order unchanged and reports error.
+    server.setOverride { req in
+      req.url?.path == "/api/subscriptions/folders"
+        ? HostedMockServer.jsonReply(["ok": false, "error": "server busy"], status: 503) : nil
+    }
+    store.errorMessage = nil
+    await store.reorderFolders(["Gamma2", "Alpha", "Beta"])
+    #expect(store.folders == ["Alpha", "Beta", "Gamma2"])
+    #expect(store.errorMessage == "server busy")
+
+    // Missing folders field on PUT /api/subscriptions/folders also fails and preserves order.
+    server.setOverride { req in
+      req.url?.path == "/api/subscriptions/folders"
+        ? HostedMockServer.jsonReply(["ok": true, "subscriptions": []]) : nil
+    }
+    store.errorMessage = nil
+    await store.reorderFolders(["Gamma2", "Alpha", "Beta"])
+    #expect(store.folders == ["Alpha", "Beta", "Gamma2"])
+    #expect(store.errorMessage != nil)
+  }
+
+  @Test func olderServerWithoutFoldersFallsBackToNameOrderAndFailsReorder() async throws {
+    let server = HostedMockServer(
+      host: "hosted-legacy-folders.test",
+      initial: [
+        HostedSubscription(url: "http://hosted-legacy-folders.test:8787/z.xml", title: "Z", folder: "Zulu"),
+        HostedSubscription(url: "http://hosted-legacy-folders.test:8787/a.xml", title: "A", folder: "Alpha"),
+      ],
+      omitFolders: true
+    )
+    server.setFeed("/z.xml", .init(body: Fixtures.rss))
+    server.setFeed("/a.xml", .init(body: Fixtures.rss))
+
+    let store = try ReaderStore(
+      databasePath: ":memory:", fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
+    // Seed a local custom order before connecting to the older server.
+    try await store.addFeed("\(server.base)/z.xml", folder: "Zulu")
+    try await store.addFeed("\(server.base)/a.xml", folder: "Alpha")
+    await store.reorderFolders(["Zulu", "Alpha"])
+    #expect(store.folders == ["Zulu", "Alpha"])
+
+    // Connecting to an older server without `folders` clears stale local order and sorts by name.
+    try await store.setSubscriptionURL(server.opmlURL)
+    #expect(store.folders == ["Alpha", "Zulu"])
+
+    // Reorder hits 404 on older server -> reports error, order stays unchanged.
+    store.errorMessage = nil
+    await store.reorderFolders(["Zulu", "Alpha"])
+    #expect(store.folders == ["Alpha", "Zulu"])
+    #expect(store.errorMessage != nil)
+  }
+
+  @Test func earlierRefreshDoesNotOverwriteFolderReorder() async throws {
+    let server = HostedMockServer(
+      host: "hosted-reorder-race.test",
+      initial: [
+        HostedSubscription(url: "http://hosted-reorder-race.test:8787/a.xml", title: "A", folder: "Alpha"),
+        HostedSubscription(url: "http://hosted-reorder-race.test:8787/b.xml", title: "B", folder: "Beta"),
+      ],
+      folders: ["Alpha", "Beta"]
+    )
+    server.setFeed("/a.xml", .init(body: Fixtures.rss))
+    server.setFeed("/b.xml", .init(body: Fixtures.rss))
+
+    let store = try ReaderStore(
+      databasePath: ":memory:", fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
+    try await store.setSubscriptionURL(server.opmlURL)
+    #expect(store.folders == ["Alpha", "Beta"])
+
+    // 1. Slow refresh GET started before reorder must not overwrite the reorder.
+    let getStarted = DispatchSemaphore(value: 0)
+    let allowGetFinish = DispatchSemaphore(value: 0)
+    final class Flag: @unchecked Sendable {
+      private let lock = NSLock()
+      private var taken = false
+      func take() -> Bool {
+        lock.withLock {
+          if !taken { taken = true; return true }
+          return false
+        }
+      }
+    }
+    let firstGet = Flag()
+    server.setOverride { req in
+      guard req.url?.path == "/api/subscriptions", req.httpMethod == "GET" else { return nil }
+      if firstGet.take() {
+        getStarted.signal()
+        allowGetFinish.wait()
+        return HostedMockServer.jsonReply([
+          "ok": true,
+          "subscriptions": [
+            ["url": "\(server.base)/a.xml", "title": "A", "folder": "Alpha"],
+            ["url": "\(server.base)/b.xml", "title": "B", "folder": "Beta"],
+          ],
+          "folders": ["Alpha", "Beta"],
+        ])
+      }
+      return nil
+    }
+
+    let refreshTask = Task { await store.refreshAll() }
+    await withCheckedContinuation { continuation in
+      DispatchQueue.global().async {
+        getStarted.wait()
+        continuation.resume()
+      }
+    }
+
+    let reorderTask = Task { await store.reorderFolders(["Beta", "Alpha"]) }
+    try await Task.sleep(for: .milliseconds(30))
+    allowGetFinish.signal()
+
+    await refreshTask.value
+    await reorderTask.value
+    #expect(store.folders == ["Beta", "Alpha"])
+    #expect(server.currentFolders() == ["Beta", "Alpha"])
+
+    // 2. Stale connect/alias switch GET arriving during reorder must also not overwrite it.
+    let aliasHost = "hosted-reorder-alias.test"
+    let switchGetStarted = DispatchSemaphore(value: 0)
+    let allowSwitchGetFinish = DispatchSemaphore(value: 0)
+    let firstAliasGet = Flag()
+    StubProtocol.handle(host: aliasHost) { req in
+      guard req.url?.path == "/api/subscriptions", req.httpMethod == "GET" else { return .init(status: 404) }
+      if firstAliasGet.take() {
+        let staleSubs = server.currentItems().map { ["url": $0.url, "title": $0.title, "folder": $0.folder] }
+        let staleFolders = server.currentFolders()
+        switchGetStarted.signal()
+        allowSwitchGetFinish.wait()
+        return HostedMockServer.jsonReply(["ok": true, "subscriptions": staleSubs, "folders": staleFolders])
+      }
+      let latestSubs = server.currentItems().map { ["url": $0.url, "title": $0.title, "folder": $0.folder] }
+      return HostedMockServer.jsonReply(["ok": true, "subscriptions": latestSubs, "folders": server.currentFolders()])
+    }
+
+    let switchTask = Task { try await store.setSubscriptionURL("http://\(aliasHost):8787/subscriptions.opml") }
+    await withCheckedContinuation { continuation in
+      DispatchQueue.global().async {
+        switchGetStarted.wait()
+        continuation.resume()
+      }
+    }
+
+    await store.reorderFolders(["Alpha", "Beta"])
+    #expect(store.folders == ["Alpha", "Beta"])
+
+    allowSwitchGetFinish.signal()
+    try await switchTask.value
+    #expect(store.folders == ["Alpha", "Beta"])
+  }
+
+  @Test func localFolderOrderRulesPersistAcrossRelaunch() async throws {
+    let host = "local-folder-order.test"
+    let base = "https://\(host)"
+    for path in ["/a.xml", "/b.xml", "/c.xml", "/d.xml", "/e.xml", "/f.xml", "/g.xml"] {
+      StubProtocol.set("\(base)\(path)", .init(body: Fixtures.rss))
+    }
+
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).sqlite").path
+    defer { try? FileManager.default.removeItem(atPath: path) }
+
+    var store = try ReaderStore(
+      databasePath: path, fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
+    try await store.addFeed("\(base)/c.xml", folder: "Charlie")
+    try await store.addFeed("\(base)/a.xml", folder: "Alpha")
+    try await store.addFeed("\(base)/b.xml", folder: "Bravo")
+    // Before custom reorder, folders sort by name.
+    #expect(store.folders == ["Alpha", "Bravo", "Charlie"])
+
+    // Custom reorder persists across relaunch.
+    await store.reorderFolders(["Charlie", "Alpha", "Bravo"])
+    #expect(store.folders == ["Charlie", "Alpha", "Bravo"])
+    store = try ReaderStore(databasePath: path, fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
+    #expect(store.folders == ["Charlie", "Alpha", "Bravo"])
+
+    // New folder after custom reorder goes to the end; batch OPML preserves input order.
+    try await store.addFeed("\(base)/d.xml", folder: "00First")
+    #expect(store.folders == ["Charlie", "Alpha", "Bravo", "00First"])
+    let opml = """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <opml version="2.0"><body>
+        <outline text="Zebra" title="Zebra">
+          <outline type="rss" text="E" xmlUrl="\(base)/e.xml"/>
+        </outline>
+        <outline text="Aardvark" title="Aardvark">
+          <outline type="rss" text="F" xmlUrl="\(base)/f.xml"/>
+        </outline>
+      </body></opml>
+      """
+    #expect(try await store.importOPML(Data(opml.utf8)) == 2)
+    #expect(store.folders == ["Charlie", "Alpha", "Bravo", "00First", "Zebra", "Aardvark"])
+
+    // Rename to new name keeps original position.
+    await store.renameFolder("Alpha", to: "AlphaRenamed")
+    #expect(store.folders == ["Charlie", "AlphaRenamed", "Bravo", "00First", "Zebra", "Aardvark"])
+
+    // Rename into an existing folder merges and keeps target's position.
+    await store.renameFolder("Bravo", to: "Zebra")
+    #expect(store.folders == ["Charlie", "AlphaRenamed", "00First", "Zebra", "Aardvark"])
+
+    // Emptying a folder removes its slot; recreating the same name appends it to the end.
+    let firstFeed = try #require(store.feeds.first { $0.folder == "00First" })
+    await store.delete(firstFeed)
+    #expect(store.folders == ["Charlie", "AlphaRenamed", "Zebra", "Aardvark"])
+    try await store.addFeed("\(base)/g.xml", folder: "00First")
+    #expect(store.folders == ["Charlie", "AlphaRenamed", "Zebra", "Aardvark", "00First"])
+
+    // Moving the only feed in a folder to a brand-new folder preserves its position; moving to existing merges.
+    let charlieFeed = try #require(store.feeds.first { $0.folder == "Charlie" })
+    await store.move(charlieFeed, toFolder: "CharlieMoved")
+    #expect(store.folders == ["CharlieMoved", "AlphaRenamed", "Zebra", "Aardvark", "00First"])
+
+    // OPML export uses the same folder order.
+    let exported = String(decoding: store.exportOPML(), as: UTF8.self)
+    let p1 = try #require(exported.range(of: "title=\"CharlieMoved\"")).lowerBound
+    let p2 = try #require(exported.range(of: "title=\"AlphaRenamed\"")).lowerBound
+    let p3 = try #require(exported.range(of: "title=\"00First\"")).lowerBound
+    #expect(p1 < p2)
+    #expect(p2 < p3)
+
+    // Persists across relaunch.
+    store = try ReaderStore(databasePath: path, fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
+    #expect(store.folders == ["CharlieMoved", "AlphaRenamed", "Zebra", "Aardvark", "00First"])
+  }
+
+  @Test func clearingHostedURLPreservesOrderAndOfflineLaunchShowsLastOrder() async throws {
+    let server = HostedMockServer(
+      host: "hosted-offline-clear.test",
+      initial: [
+        HostedSubscription(url: "http://hosted-offline-clear.test:8787/1.xml", title: "One", folder: "News"),
+        HostedSubscription(url: "http://hosted-offline-clear.test:8787/2.xml", title: "Two", folder: "Tech"),
+        HostedSubscription(url: "http://hosted-offline-clear.test:8787/3.xml", title: "Three", folder: "Design"),
+      ],
+      folders: ["Tech", "Design", "News"]
+    )
+    for path in ["/1.xml", "/2.xml", "/3.xml"] {
+      server.setFeed(path, .init(body: Fixtures.rss))
+    }
+
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).sqlite").path
+    defer { try? FileManager.default.removeItem(atPath: path) }
+
+    let store1 = try ReaderStore(
+      databasePath: path, fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
+    try await store1.setSubscriptionURL(server.opmlURL)
+    #expect(store1.folders == ["Tech", "Design", "News"])
+
+    // Offline launch shows the last synced folder order, even after refreshAll fails.
+    server.setOverride { _ in StubProtocol.Response(error: URLError(.cannotConnectToHost)) }
+    let offlineStore = try ReaderStore(
+      databasePath: path, fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
+    #expect(offlineStore.folders == ["Tech", "Design", "News"])
+    await offlineStore.refreshAll()
+    #expect(offlineStore.subscriptionsSyncError != nil)
+    #expect(offlineStore.folders == ["Tech", "Design", "News"])
+
+    // Clearing the hosted subscription URL keeps both local feeds and the current folder order.
+    try await offlineStore.setSubscriptionURL("")
+    #expect(offlineStore.subscriptionURL.isEmpty)
+    #expect(offlineStore.feeds.count == 3)
+    #expect(offlineStore.folders == ["Tech", "Design", "News"])
+
+    // Order survives relaunch after clearing.
+    let localAfterClear = try ReaderStore(
+      databasePath: path, fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
+    #expect(localAfterClear.subscriptionURL.isEmpty)
+    #expect(localAfterClear.folders == ["Tech", "Design", "News"])
+  }
+
+  @Test func legacyDatabaseOpensAndSupportsFolderOrderUpgrade() async throws {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).sqlite").path
+    defer { try? FileManager.default.removeItem(atPath: path) }
+
+    // Create a legacy database schema (before icon column and before folder.order existed).
+    var handle: OpaquePointer?
+    try #require(sqlite3_open(path, &handle) == SQLITE_OK)
+    let legacySQL = """
+      CREATE TABLE feeds (
+        id INTEGER PRIMARY KEY,
+        url TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        site_url TEXT,
+        folder TEXT NOT NULL DEFAULT '',
+        etag TEXT,
+        last_modified TEXT,
+        last_error TEXT,
+        last_fetched_at REAL,
+        created_at REAL NOT NULL
+      );
+      CREATE TABLE entries (
+        id INTEGER PRIMARY KEY,
+        feed_id INTEGER NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
+        guid TEXT NOT NULL,
+        url TEXT,
+        title TEXT NOT NULL,
+        author TEXT,
+        summary TEXT NOT NULL DEFAULT '',
+        content_html TEXT NOT NULL DEFAULT '',
+        image_url TEXT,
+        video_id TEXT,
+        published_at REAL NOT NULL,
+        fetched_at REAL NOT NULL,
+        read INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(feed_id, guid)
+      );
+      CREATE TABLE saved (
+        id INTEGER PRIMARY KEY,
+        url TEXT NOT NULL,
+        site TEXT NOT NULL,
+        title TEXT NOT NULL,
+        author TEXT,
+        summary TEXT NOT NULL,
+        content_html TEXT NOT NULL,
+        image_url TEXT,
+        published_at REAL NOT NULL
+      );
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO feeds (url, title, folder, created_at) VALUES
+        ('https://legacy.test/z.xml', 'Z Feed', 'Zulu', 100),
+        ('https://legacy.test/a.xml', 'A Feed', 'Alpha', 101);
+      """
+    try #require(sqlite3_exec(handle, legacySQL, nil, nil, nil) == SQLITE_OK)
+    sqlite3_close(handle)
+
+    let store = try ReaderStore(
+      databasePath: path, fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
+    #expect(store.feeds.count == 2)
+    #expect(store.folders == ["Alpha", "Zulu"])
+
+    await store.reorderFolders(["Zulu", "Alpha"])
+    #expect(store.folders == ["Zulu", "Alpha"])
+
+    let reopened = try ReaderStore(
+      databasePath: path, fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
+    #expect(reopened.folders == ["Zulu", "Alpha"])
   }
 }

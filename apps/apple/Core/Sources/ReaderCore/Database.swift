@@ -132,12 +132,13 @@ final class Database {
   /// Synchronizes local feeds with the hosted subscription list in a single transaction.
   /// Feeds with matching URLs keep their id, entries, read state, fetch state and icon;
   /// new feeds store the server's exact URL string without rewriting.
+  /// When `folders` is non-nil, stores the server's folder order; when `nil` (older server),
+  /// clears any saved local folder order so folders fall back to name order.
   func syncHostedSubscriptions(
-    _ items: [HostedSubscription], settingURL: String? = nil
-  ) throws -> (insertedIDs: [Int64], deletedIDs: [Int64]) {
+    _ items: [HostedSubscription], folders: [String]? = nil, settingURL: String? = nil
+  ) throws -> (insertedIDs: [Int64], deletedIDs: [Int64], savedFolderOrder: [String]?) {
     let now = Date().timeIntervalSince1970
-    try execute("BEGIN")
-    do {
+    return try inTransaction {
       if let settingURL {
         try run("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ["subscriptions.url", settingURL])
       }
@@ -175,20 +176,65 @@ final class Database {
         deletedIDs.append(row.id)
       }
 
-      try execute("COMMIT")
-      return (insertedIDs, deletedIDs)
-    } catch {
-      try? execute("ROLLBACK")
-      throw error
+      let savedOrder: [String]?
+      if let folders {
+        let currentSet = try feedFolderSet()
+        let nextOrder = FolderOrder.ordered(existing: currentSet, saved: folders)
+        try writeFolderOrder(nextOrder)
+        savedOrder = nextOrder
+      } else {
+        try removeSetting(FolderOrder.settingKey)
+        savedOrder = nil
+      }
+
+      return (insertedIDs, deletedIDs, savedOrder)
     }
   }
 
   /// Returns nil when the URL is already subscribed.
   func insertFeed(url: String, title: String, siteURL: String?, folder: String) throws -> Int64? {
-    try run(
-      "INSERT OR IGNORE INTO feeds (url, title, site_url, folder, created_at) VALUES (?, ?, ?, ?, ?)",
-      [url, title, siteURL, folder, Date().timeIntervalSince1970])
-    return sqlite3_changes(handle) == 0 ? nil : sqlite3_last_insert_rowid(handle)
+    try inTransaction {
+      try run(
+        "INSERT OR IGNORE INTO feeds (url, title, site_url, folder, created_at) VALUES (?, ?, ?, ?, ?)",
+        [url, title, siteURL, folder, Date().timeIntervalSince1970])
+      guard sqlite3_changes(handle) > 0 else { return nil }
+      let id = sqlite3_last_insert_rowid(handle)
+      if let saved = try folderOrder() {
+        let added = folder.isEmpty ? [] : [folder]
+        let next = FolderOrder.afterInsert(saved: saved, addedFolders: added, existingFolders: try feedFolderSet())
+        if next != saved { try writeFolderOrder(next) }
+      }
+      return id
+    }
+  }
+
+  /// Batch-inserts missing feeds in a single transaction, appending newly introduced folders in input order.
+  func insertFeeds(_ items: [(url: String, title: String, siteURL: String?, folder: String)]) throws -> Int {
+    guard !items.isEmpty else { return 0 }
+    let now = Date().timeIntervalSince1970
+    return try inTransaction {
+      let saved = try folderOrder()
+      var added = 0
+      var addedFolders: [String] = []
+      var seenAddedFolders: Set<String> = []
+      for item in items {
+        try run(
+          "INSERT OR IGNORE INTO feeds (url, title, site_url, folder, created_at) VALUES (?, ?, ?, ?, ?)",
+          [item.url, item.title, item.siteURL, item.folder, now])
+        if sqlite3_changes(handle) > 0 {
+          added += 1
+          if saved != nil, !item.folder.isEmpty, seenAddedFolders.insert(item.folder).inserted {
+            addedFolders.append(item.folder)
+          }
+        }
+      }
+      if let saved, added > 0 {
+        let next = FolderOrder.afterInsert(
+          saved: saved, addedFolders: addedFolders, existingFolders: try feedFolderSet())
+        if next != saved { try writeFolderOrder(next) }
+      }
+      return added
+    }
   }
 
   func recordFetch(feedID: Int64, etag: String?, lastModified: String?, siteURL: String?) throws {
@@ -214,15 +260,89 @@ final class Database {
   }
 
   func moveFeed(id: Int64, folder: String) throws {
-    try run("UPDATE feeds SET folder = ? WHERE id = ?", [folder, id])
+    try inTransaction {
+      let saved = try folderOrder()
+      let beforeByID = saved != nil ? try feedFoldersByID() : [:]
+      try run("UPDATE feeds SET folder = ? WHERE id = ?", [folder, id])
+      if let saved, sqlite3_changes(handle) > 0 {
+        let afterByID = try feedFoldersByID()
+        let next = FolderOrder.afterUpdate(
+          saved: saved, beforeByID: beforeByID, afterByID: afterByID,
+          newFoldersInOrder: folder.isEmpty ? [] : [folder])
+        if next != saved { try writeFolderOrder(next) }
+      }
+    }
   }
 
   func renameFolder(_ old: String, to new: String) throws {
-    try run("UPDATE feeds SET folder = ? WHERE folder = ?", [new, old])
+    try inTransaction {
+      let saved = try folderOrder()
+      let beforeByID = saved != nil ? try feedFoldersByID() : [:]
+      try run("UPDATE feeds SET folder = ? WHERE folder = ?", [new, old])
+      if let saved, sqlite3_changes(handle) > 0 {
+        let afterByID = try feedFoldersByID()
+        let next = FolderOrder.afterUpdate(
+          saved: saved, beforeByID: beforeByID, afterByID: afterByID,
+          newFoldersInOrder: new.isEmpty ? [] : [new])
+        if next != saved { try writeFolderOrder(next) }
+      }
+    }
   }
 
   func deleteFeed(id: Int64) throws {
-    try run("DELETE FROM feeds WHERE id = ?", [id])
+    try inTransaction {
+      try run("DELETE FROM feeds WHERE id = ?", [id])
+      if sqlite3_changes(handle) > 0, let saved = try folderOrder() {
+        let existing = try feedFolderSet()
+        let next = saved.filter { existing.contains($0) }
+        if next != saved { try writeFolderOrder(next) }
+      }
+    }
+  }
+
+  // MARK: Folder Order
+
+  func folderOrder() throws -> [String]? {
+    let rows = try query("SELECT value FROM settings WHERE key = ?", [FolderOrder.settingKey]) { $0.string(0) }
+    guard let raw = rows.first ?? nil else { return nil }
+    return FolderOrder.decode(raw)
+  }
+
+  @discardableResult
+  func setFolderOrder(_ requested: [String]) throws -> [String] {
+    try inTransaction {
+      let existing = try feedFolderSet()
+      let current = FolderOrder.ordered(existing: existing, saved: try folderOrder())
+      let next = FolderOrder.normalized(requested, current: current)
+      try writeFolderOrder(next)
+      return next
+    }
+  }
+
+  private func writeFolderOrder(_ folders: [String]) throws {
+    try setSetting(FolderOrder.settingKey, try FolderOrder.encode(folders))
+  }
+
+  private func feedFolderSet() throws -> Set<String> {
+    let rows = try query("SELECT DISTINCT folder FROM feeds WHERE folder != ''") { $0.string(0) ?? "" }
+    return Set(rows.filter { !$0.isEmpty })
+  }
+
+  private func feedFoldersByID() throws -> [Int64: String] {
+    let rows = try query("SELECT id, folder FROM feeds") { ($0.int(0), $0.string(1) ?? "") }
+    return Dictionary(uniqueKeysWithValues: rows)
+  }
+
+  private func inTransaction<T>(_ body: () throws -> T) throws -> T {
+    try execute("BEGIN")
+    do {
+      let value = try body()
+      try execute("COMMIT")
+      return value
+    } catch {
+      try? execute("ROLLBACK")
+      throw error
+    }
   }
 
   // MARK: Icons
@@ -449,5 +569,122 @@ final class Database {
 
   private func lastError() -> DatabaseError {
     DatabaseError(message: String(cString: sqlite3_errmsg(handle)))
+  }
+}
+
+/// Shared folder ordering logic matching the NewRSS server rules.
+enum FolderOrder {
+  static let settingKey = "folder.order"
+
+  static func compare(_ lhs: String, _ rhs: String) -> Bool {
+    let order = lhs.localizedStandardCompare(rhs)
+    if order != .orderedSame { return order == .orderedAscending }
+    return lhs < rhs
+  }
+
+  static func ordered(from feeds: [Feed], saved: [String]?) -> [String] {
+    ordered(existing: Set(feeds.map(\.folder)).subtracting([""]), saved: saved)
+  }
+
+  static func ordered(existing: Set<String>, saved: [String]?) -> [String] {
+    guard !existing.isEmpty else { return [] }
+    guard let saved else { return existing.sorted(by: compare) }
+
+    var result: [String] = []
+    var included: Set<String> = []
+    result.reserveCapacity(existing.count)
+    for folder in saved where existing.contains(folder) && included.insert(folder).inserted {
+      result.append(folder)
+    }
+    let missing = existing.filter { !included.contains($0) }.sorted(by: compare)
+    result.append(contentsOf: missing)
+    return result
+  }
+
+  static func normalized(_ requested: [String], current: [String]) -> [String] {
+    let currentSet = Set(current)
+    var next: [String] = []
+    var included: Set<String> = []
+    next.reserveCapacity(current.count)
+    for raw in requested {
+      let folder = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      if currentSet.contains(folder), included.insert(folder).inserted {
+        next.append(folder)
+      }
+    }
+    for folder in current where included.insert(folder).inserted {
+      next.append(folder)
+    }
+    return next
+  }
+
+  static func afterInsert(
+    saved: [String], addedFolders: [String], existingFolders: Set<String>
+  ) -> [String] {
+    var next: [String] = []
+    var included: Set<String> = []
+    for folder in saved where existingFolders.contains(folder) && included.insert(folder).inserted {
+      next.append(folder)
+    }
+    for folder in addedFolders where existingFolders.contains(folder) && included.insert(folder).inserted {
+      next.append(folder)
+    }
+    let remaining = existingFolders.filter { !included.contains($0) }.sorted(by: compare)
+    next.append(contentsOf: remaining)
+    return next
+  }
+
+  static func afterUpdate(
+    saved: [String], beforeByID: [Int64: String], afterByID: [Int64: String], newFoldersInOrder: [String]
+  ) -> [String] {
+    let beforeFolders = Set(beforeByID.values).subtracting([""])
+    let afterFolders = Set(afterByID.values).subtracting([""])
+
+    var sourcesByNewFolder: [String: Set<String>] = [:]
+    for (id, folder) in afterByID where !folder.isEmpty && !beforeFolders.contains(folder) {
+      sourcesByNewFolder[folder, default: []].insert(beforeByID[id] ?? "")
+    }
+
+    let savedSet = Set(saved)
+    var claimantsByOldFolder: [String: [String]] = [:]
+    for (newFolder, sources) in sourcesByNewFolder where sources.count == 1 {
+      if let oldFolder = sources.first, !oldFolder.isEmpty,
+        !afterFolders.contains(oldFolder), savedSet.contains(oldFolder)
+      {
+        claimantsByOldFolder[oldFolder, default: []].append(newFolder)
+      }
+    }
+
+    var replacements: [String: String] = [:]
+    for (oldFolder, claimants) in claimantsByOldFolder where claimants.count == 1 {
+      replacements[oldFolder] = claimants[0]
+    }
+
+    var next: [String] = []
+    var included: Set<String> = []
+    for folder in saved {
+      let candidate = replacements[folder] ?? folder
+      if afterFolders.contains(candidate), included.insert(candidate).inserted {
+        next.append(candidate)
+      }
+    }
+    for folder in newFoldersInOrder where afterFolders.contains(folder) && included.insert(folder).inserted {
+      next.append(folder)
+    }
+    let remaining = afterFolders.filter { !included.contains($0) }.sorted(by: compare)
+    next.append(contentsOf: remaining)
+    return next
+  }
+
+  static func encode(_ folders: [String]) throws -> String {
+    let data = try JSONEncoder().encode(folders)
+    return String(decoding: data, as: UTF8.self)
+  }
+
+  static func decode(_ raw: String) -> [String]? {
+    guard let data = raw.data(using: .utf8),
+      let list = try? JSONDecoder().decode([String].self, from: data)
+    else { return nil }
+    return list
   }
 }
