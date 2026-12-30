@@ -1417,21 +1417,22 @@ private final class HostedMockServer: @unchecked Sendable {
       CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       INSERT INTO feeds (url, title, folder, created_at) VALUES
         ('https://legacy.test/z.xml', 'Z Feed', 'Zulu', 100),
-        ('https://legacy.test/a.xml', 'A Feed', 'Alpha', 101);
+        ('https://legacy.test/a.xml', 'A Feed', 'Alpha', 101),
+        ('https://legacy.test/n.xml', 'N Feed', 'News ', 102);
       """
     try #require(sqlite3_exec(handle, legacySQL, nil, nil, nil) == SQLITE_OK)
     sqlite3_close(handle)
 
     let store = try ReaderStore(
       databasePath: path, fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
-    #expect(store.feeds.count == 2)
-    #expect(store.folders == ["Alpha", "Zulu"])
+    #expect(store.feeds.count == 3)
+    #expect(store.folders == ["Alpha", "News ", "Zulu"])
 
-    await store.reorderFolders(["Zulu", "Alpha"])
-    #expect(store.folders == ["Zulu", "Alpha"])
+    await store.reorderFolders(["News ", "Zulu", "Alpha"])
+    #expect(store.folders == ["News ", "Zulu", "Alpha"])
 
     let reopened = try ReaderStore(
       databasePath: path, fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
-    #expect(reopened.folders == ["Zulu", "Alpha"])
+    #expect(reopened.folders == ["News ", "Zulu", "Alpha"])
   }
 }
