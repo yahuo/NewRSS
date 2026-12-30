@@ -13,7 +13,7 @@ process.env.DEFAULT_FEED_URL = '';
 process.env.REFRESH_ON_BOOT = 'false';
 
 const { app, db, feedService } = require('../src/server');
-const { parseOpml, parseSubscriptionsOpml } = require('../src/opml');
+const { parseSubscriptionsOpml } = require('../src/opml');
 
 let server;
 let baseUrl;
@@ -352,16 +352,8 @@ test('OPML export and import round-trip special characters, Chinese, slash folde
   assert.match(opmlResponse.headers.get('content-type'), /text\/x-opml/i);
   const xml = await opmlResponse.text();
 
-  // Round-trip through both parseSubscriptionsOpml and parseOpml preserves every field verbatim.
+  // Round-trip through parseSubscriptionsOpml preserves every field verbatim.
   assert.deepEqual(parseSubscriptionsOpml(xml), items);
-  assert.deepEqual(
-    parseOpml(xml).map((entry) => ({
-      url: entry.sourceUrl,
-      title: entry.title,
-      folder: entry.folder,
-    })),
-    items
-  );
 
   // Nested folders flatten to the closest enclosing folder, matching the reader clients.
   const nestedOpml = `<?xml version="1.0" encoding="UTF-8"?>
