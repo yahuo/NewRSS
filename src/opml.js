@@ -3,7 +3,13 @@ const { normalizeFolderPath, normalizeWhitespace } = require('./utils');
 
 const normalizeFolderSegment = (value) => normalizeWhitespace(value);
 
-const joinFolderPath = (parts) => normalizeFolderPath(parts.join('/'));
+const joinFolderPath = (parts) => {
+  const segments = parts.filter(Boolean);
+  if (segments.length <= 1) {
+    return segments[0] || '';
+  }
+  return normalizeFolderPath(segments.join('/'));
+};
 
 const parseOpml = (xml) => {
   const dom = new JSDOM(xml, { contentType: 'text/xml' });
@@ -50,32 +56,47 @@ const parseOpml = (xml) => {
   return entries;
 };
 
+const invalidOpmlError = (message) => {
+  const error = new Error(message);
+  error.code = 'VALIDATION_ERROR';
+  return error;
+};
+
 const parseSubscriptionsOpml = (xml) => {
-  const dom = new JSDOM(xml, { contentType: 'text/xml' });
+  let dom;
+  try {
+    dom = new JSDOM(xml, { contentType: 'text/xml' });
+  } catch {
+    throw invalidOpmlError('invalid OPML');
+  }
+
   const { document } = dom.window;
   const parserError = document.querySelector('parsererror');
 
   if (parserError) {
-    throw new Error('invalid OPML');
+    throw invalidOpmlError('invalid OPML');
   }
 
   const root = document.documentElement;
   if (!root || root.tagName.toLowerCase() !== 'opml') {
-    throw new Error('invalid OPML');
+    throw invalidOpmlError('invalid OPML');
   }
 
   const body = document.querySelector('body');
   if (!body) {
-    throw new Error('invalid OPML: body missing');
+    throw invalidOpmlError('invalid OPML: body missing');
   }
 
   const entries = [];
 
   const walk = (node, folders) => {
+    const hasXmlUrlAttr = node.hasAttribute('xmlUrl') || node.hasAttribute('xmlurl');
+    const outlineType = (node.getAttribute('type') || '').trim().toLowerCase();
+    const isFeedOutline = hasXmlUrlAttr || outlineType === 'rss' || outlineType === 'atom';
     const xmlUrl = (node.getAttribute('xmlUrl') || node.getAttribute('xmlurl') || '').trim();
     const title = (node.getAttribute('title') || node.getAttribute('text') || '').trim();
 
-    if (xmlUrl) {
+    if (isFeedOutline) {
       let folder = '';
       for (let i = folders.length - 1; i >= 0; i -= 1) {
         if (folders[i]) {
@@ -90,7 +111,7 @@ const parseSubscriptionsOpml = (xml) => {
       });
     }
 
-    const nextFolders = [...folders, xmlUrl ? '' : title];
+    const nextFolders = [...folders, isFeedOutline ? '' : title];
     for (const child of node.children) {
       if (child.tagName === 'outline') {
         walk(child, nextFolders);
