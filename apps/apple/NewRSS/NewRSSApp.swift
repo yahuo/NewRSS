@@ -6,8 +6,10 @@ import SwiftUI
 @Observable
 final class Presentation {
   var addingFeed = false
-  var importing = false
-  var exporting = false
+  #if os(macOS)
+    var importing = false
+    var exporting = false
+  #endif
   var showingSettings = false
   /// The starred entry the user is asked about before it is deleted.
   var unstarring: Entry?
