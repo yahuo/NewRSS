@@ -835,3 +835,71 @@ test('PUT /api/subscriptions/folders rejects invalid payloads with 400 and leave
   const after = await (await fetch(`${baseUrl}/api/subscriptions`)).json();
   assert.deepEqual(after.folders, ['Beta', 'Alpha']);
 });
+
+test('clearing all folders via DELETE or PUT retains customized ordering mode for subsequent folders', async () => {
+  resetTables();
+
+  await fetch(`${baseUrl}/api/subscriptions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      subscriptions: [
+        { url: 'https://example.com/a.xml', title: 'A', folder: 'A' },
+        { url: 'https://example.com/b.xml', title: 'B', folder: 'B' },
+      ],
+    }),
+  });
+
+  await fetch(`${baseUrl}/api/subscriptions/folders`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ folders: ['B', 'A'] }),
+  });
+
+  // Delete every subscription so no folders remain.
+  await fetch(`${baseUrl}/api/subscriptions?url=${encodeURIComponent('https://example.com/a.xml')}`, { method: 'DELETE' });
+  const emptyAfterDelete = await fetch(
+    `${baseUrl}/api/subscriptions?url=${encodeURIComponent('https://example.com/b.xml')}`,
+    { method: 'DELETE' }
+  );
+  assert.deepEqual((await emptyAfterDelete.json()).folders, []);
+
+  // Adding multiple new folders preserves request order rather than falling back to collator sort.
+  const addedAfterDelete = await fetch(`${baseUrl}/api/subscriptions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      subscriptions: [
+        { url: 'https://example.com/z.xml', title: 'Z', folder: 'Z' },
+        { url: 'https://example.com/c.xml', title: 'C', folder: 'C' },
+      ],
+    }),
+  });
+  assert.deepEqual((await addedAfterDelete.json()).folders, ['Z', 'C']);
+
+  // Move every subscription to ungrouped via PUT so no folders remain.
+  const emptyAfterPut = await fetch(`${baseUrl}/api/subscriptions`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      subscriptions: [
+        { url: 'https://example.com/z.xml', title: 'Z', folder: '' },
+        { url: 'https://example.com/c.xml', title: 'C', folder: '' },
+      ],
+    }),
+  });
+  assert.deepEqual((await emptyAfterPut.json()).folders, []);
+
+  // Assigning new folders via PUT preserves request order.
+  const putNewFolders = await fetch(`${baseUrl}/api/subscriptions`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      subscriptions: [
+        { url: 'https://example.com/z.xml', title: 'Z', folder: 'Yankee' },
+        { url: 'https://example.com/c.xml', title: 'C', folder: 'Alpha' },
+      ],
+    }),
+  });
+  assert.deepEqual((await putNewFolders.json()).folders, ['Yankee', 'Alpha']);
+});
