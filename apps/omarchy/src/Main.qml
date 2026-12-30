@@ -121,14 +121,14 @@ Window {
     property int sidebarCursor: 0
     property int listCursor: -1
 
-    property string noticeText: ""
+    property string noticeRawText: ""
     property string noticeKey: ""
     property var noticeParams: null
     property int noticeCount: -1
     property bool noticeIsError: false
     readonly property string notice: noticeKey
       ? (noticeCount >= 0 ? I18n.plural(noticeKey, noticeCount, noticeParams) : I18n.t(noticeKey, noticeParams))
-      : noticeText
+      : noticeRawText
     property var prompt: null           // { title, field, choices, done }
     property int promptCursor: 0
     property bool settingsOpen: false
@@ -262,13 +262,13 @@ Window {
       noticeKey = ""
       noticeParams = null
       noticeCount = -1
-      noticeText = text
+      noticeRawText = text
       noticeIsError = !!isError
       noticeTimer.restart()
     }
 
     function sayKey(key, params) {
-      noticeText = ""
+      noticeRawText = ""
       noticeKey = key
       noticeParams = params || null
       noticeCount = -1
@@ -277,7 +277,7 @@ Window {
     }
 
     function sayPlural(key, count) {
-      noticeText = ""
+      noticeRawText = ""
       noticeKey = key
       noticeParams = null
       noticeCount = count
@@ -1020,7 +1020,7 @@ Window {
       id: noticeTimer
       interval: 6000
       onTriggered: {
-        root.noticeText = ""
+        root.noticeRawText = ""
         root.noticeKey = ""
         root.noticeParams = null
         root.noticeCount = -1
