@@ -45,11 +45,20 @@ private struct OPMLPanels: ViewModifier {
       let url = try result.get()
       let scoped = url.startAccessingSecurityScopedResource()
       defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-      let added = try store.importOPML(Data(contentsOf: url))
-      notice = added == 0
-        ? AppStrings.string("没有新的订阅", locale: locale)
-        : AppStrings.string("已导入 \(added) 个订阅", locale: locale)
-      Task { await store.refreshAll() }
+      let data = try Data(contentsOf: url)
+      Task {
+        do {
+          let added = try await store.importOPML(data)
+          notice = added == 0
+            ? AppStrings.string("没有新的订阅", locale: locale)
+            : AppStrings.string("已导入 \(added) 个订阅", locale: locale)
+          if added > 0 {
+            await store.refreshAll()
+          }
+        } catch {
+          notice = store.localizedDescription(for: error)
+        }
+      }
     } catch {
       notice = store.localizedDescription(for: error)
     }

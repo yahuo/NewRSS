@@ -111,7 +111,7 @@ import Testing
 
     reopened.markAllRead()
     #expect(reopened.totalUnread == 0)
-    reopened.delete(try #require(reopened.feeds.first))
+    await reopened.delete(try #require(reopened.feeds.first))
     #expect(reopened.feeds.isEmpty)
     #expect(reopened.entries.isEmpty)
   }
@@ -123,8 +123,8 @@ import Testing
       "https://www.youtube.com/feeds/videos.xml?channel_id=UCabcdefghijklmnopqrstuv", .init(body: Fixtures.youtube))
 
     let store = try ReaderStore(databasePath: ":memory:", fetcher: StubProtocol.fetcher())
-    #expect(try store.importOPML(Data(Fixtures.opml.utf8)) == 3)
-    #expect(try store.importOPML(Data(Fixtures.opml.utf8)) == 0)
+    #expect(try await store.importOPML(Data(Fixtures.opml.utf8)) == 3)
+    #expect(try await store.importOPML(Data(Fixtures.opml.utf8)) == 0)
     #expect(store.folders == ["Tech & News", "Videos"])
 
     await store.refreshAll()

@@ -53,6 +53,11 @@ struct RootView: View {
     .onChange(of: store.scope) { _, new in
       if scope != nil { scope = new }
     }
+    .onChange(of: store.entries) { _, entries in
+      if let entryID, !entries.contains(where: { $0.id == entryID }) {
+        self.entryID = nil
+      }
+    }
     .onChange(of: entryID) { _, new in
       presentation.browser = nil
       if let new { store.setRead(new, true) }

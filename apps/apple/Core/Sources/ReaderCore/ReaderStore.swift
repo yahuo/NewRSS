@@ -19,6 +19,10 @@ public final class ReaderStore {
   public private(set) var server = ""
   /// Why Read Later could not be read the last time.
   public private(set) var syncError: String?
+  /// The hosted subscriptions OPML URL on a NewRSS server; empty when none is set.
+  public private(set) var subscriptionURL = ""
+  /// Why the hosted subscriptions list could not be read the last time.
+  public private(set) var subscriptionsSyncError: String?
   /// What translates video subtitles.
   public private(set) var ai = AIModel()
   /// Whether subtitles show the original line above the translated one.
@@ -40,6 +44,14 @@ public final class ReaderStore {
   private var saving: Set<String> = []
   private var sync: Task<Void, Never>?
   private var syncWanted = false
+  /// Incremented whenever the hosted subscription URL changes or is cleared, invalidating in-flight requests.
+  private var subscriptionEpoch: UInt64 = 0
+  /// Incremented whenever a hosted subscription mutation is applied locally.
+  private var subscriptionMutationGen: UInt64 = 0
+  /// Serializes hosted subscription syncs and mutations so earlier GETs cannot overwrite later edits.
+  private var subscriptionQueueTail: Task<Void, Never>?
+  /// Newly added feed ids waiting to be fetched if a refresh was already running.
+  private var pendingFetchIDs: Set<Int64> = []
   /// How often a save is looked at, and how many times before giving up.
   var pollInterval = Duration.seconds(2)
   private static let patience = 150
@@ -60,6 +72,7 @@ public final class ReaderStore {
     entries = try database.entries(scope: scope, unreadOnly: unreadOnly)
     icons = try database.icons()
     server = try database.setting("server")
+    subscriptionURL = try database.setting("subscriptions.url")
     ai = AIModel(
       baseURL: try database.setting("ai.base-url"), apiKey: try database.setting("ai.api-key"),
       name: try database.setting("ai.model"))
@@ -348,74 +361,367 @@ public final class ReaderStore {
     return String(url.prefix { $0 != "#" })
   }
 
+  // MARK: Hosted Subscriptions
+
+  /// Sets or clears the hosted subscription URL. When changed to a non-empty URL,
+  /// fetches the remote list first; only on success is the URL saved and synced locally.
+  public func setSubscriptionURL(_ input: String) async throws {
+    let normalized = try HostedSubscriptions.normalize(input)
+    guard normalized != subscriptionURL else { return }
+
+    if normalized.isEmpty {
+      subscriptionEpoch &+= 1
+      try database.setSetting("subscriptions.url", "")
+      subscriptionURL = ""
+      subscriptionsSyncError = nil
+      return
+    }
+
+    let base = HostedSubscriptions.apiBase(for: normalized)
+    let startEpoch = subscriptionEpoch
+    let items = try await fetcher.hostedSubscriptions(base: base)
+    guard subscriptionEpoch == startEpoch else { return }
+
+    subscriptionEpoch &+= 1
+    let (insertedIDs, _) = try applyHostedList(items, settingURL: normalized)
+    subscriptionURL = normalized
+    subscriptionsSyncError = nil
+    if !insertedIDs.isEmpty {
+      Task { await self.refreshFeeds(ids: insertedIDs) }
+    }
+  }
+
+  /// Runs a hosted subscription operation in FIFO order without blocking the main thread during network I/O.
+  private func runSerializedSubscription<T: Sendable>(
+    _ operation: @escaping @MainActor () async throws -> T
+  ) async throws -> T {
+    let previous = subscriptionQueueTail
+    let task = Task<Result<T, any Error>, Never> { @MainActor in
+      await previous?.value
+      do {
+        return .success(try await operation())
+      } catch {
+        return .failure(error)
+      }
+    }
+    subscriptionQueueTail = Task { @MainActor in
+      _ = await task.value
+    }
+    return try await task.value.get()
+  }
+
+  private func syncHostedSubscriptions() async {
+    do {
+      try await runSerializedSubscription {
+        let url = self.subscriptionURL
+        guard !url.isEmpty else { return }
+        let epoch = self.subscriptionEpoch
+        let mutationGen = self.subscriptionMutationGen
+        let base = HostedSubscriptions.apiBase(for: url)
+        do {
+          let items = try await self.fetcher.hostedSubscriptions(base: base)
+          guard epoch == self.subscriptionEpoch, url == self.subscriptionURL,
+            mutationGen == self.subscriptionMutationGen
+          else { return }
+          let (insertedIDs, _) = try self.applyHostedList(items)
+          if self.isRefreshing, !insertedIDs.isEmpty {
+            self.pendingFetchIDs.formUnion(insertedIDs)
+          }
+          self.subscriptionsSyncError = nil
+        } catch {
+          guard epoch == self.subscriptionEpoch, url == self.subscriptionURL else { return }
+          let message = CoreStrings.string(
+            "读不到在线订阅列表：\(self.localizedDescription(for: error))", locale: self.effectiveLocale)
+          self.subscriptionsSyncError = message
+          self.errorMessage = message
+        }
+      }
+    } catch {
+      // Errors are handled inside the serialized block.
+    }
+  }
+
+  @discardableResult
+  private func applyHostedList(
+    _ items: [HostedSubscription], settingURL: String? = nil, preferredScope: Scope? = nil,
+    keepingRead: Bool = true
+  ) throws -> (insertedIDs: [Int64], deletedIDs: [Int64]) {
+    let previousFeeds = feeds
+    let previousScope = scope
+
+    let (insertedIDs, deletedIDs) = try database.syncHostedSubscriptions(items, settingURL: settingURL)
+    for id in deletedIDs { icons[id] = nil }
+    feeds = try database.feeds()
+
+    let nextScope: Scope
+    if let preferredScope, isScopeValid(preferredScope) {
+      nextScope = preferredScope
+    } else {
+      nextScope = resolvedScope(from: previousScope, previousFeeds: previousFeeds)
+    }
+    let scopeChanged = nextScope != previousScope
+    scope = nextScope
+    reloadEntries(keepingRead: keepingRead && !scopeChanged)
+    return (insertedIDs, deletedIDs)
+  }
+
+  private func isScopeValid(_ candidate: Scope) -> Bool {
+    switch candidate {
+    case .all, .starred: true
+    case .feed(let id): feeds.contains { $0.id == id }
+    case .folder(let name): folders.contains(name)
+    }
+  }
+
+  private func resolvedScope(from previousScope: Scope, previousFeeds: [Feed]) -> Scope {
+    switch previousScope {
+    case .all, .starred:
+      return previousScope
+    case .feed(let id):
+      return feeds.contains { $0.id == id } ? previousScope : .all
+    case .folder(let name):
+      if folders.contains(name) { return previousScope }
+      let previousInFolder = previousFeeds.filter { $0.folder == name }
+      guard !previousInFolder.isEmpty else { return .all }
+      let currentByURL = Dictionary(uniqueKeysWithValues: feeds.map { ($0.url, $0) })
+      let matched = previousInFolder.compactMap { currentByURL[$0.url] }
+      guard matched.count == previousInFolder.count else { return .all }
+      let targetFolders = Set(matched.map(\.folder))
+      if targetFolders.count == 1, let renamed = targetFolders.first, !renamed.isEmpty {
+        return .folder(renamed)
+      }
+      return .all
+    }
+  }
+
   // MARK: Subscriptions
 
   /// Subscribes to one feed, or to every feed of the OPML list at that address.
   public func addFeed(_ input: String, folder: String = "") async throws {
-    switch try await fetcher.subscribe(input) {
+    let startEpoch = subscriptionEpoch
+    let hostedAtStart = !subscriptionURL.isEmpty
+    let trimmedFolder = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    let subscribed = try await fetcher.subscribe(input)
+    guard subscriptionEpoch == startEpoch else { return }
+
+    if !hostedAtStart {
+      switch subscribed {
+      case .feed(let fetched):
+        let host = URL(string: fetched.url)?.host ?? fetched.url
+        guard
+          let id = try database.insertFeed(
+            url: fetched.url, title: fetched.feed.title.isEmpty ? host : fetched.feed.title,
+            siteURL: fetched.feed.siteURL, folder: trimmedFolder)
+        else { throw ReaderError.alreadySubscribed }
+        try store(fetched, feedID: id)
+        feeds = try database.feeds()
+        scope = .feed(id)
+        reloadEntries()
+        Task { await loadMissingIcons() }
+      case .list(let list):
+        guard try add(list, defaultFolder: trimmedFolder) > 0 else { throw ReaderError.alreadySubscribed }
+        scope = .all
+        reloadEntries()
+        Task { await refreshAll() }
+      }
+      return
+    }
+
+    switch subscribed {
     case .feed(let fetched):
       let host = URL(string: fetched.url)?.host ?? fetched.url
-      guard
-        let id = try database.insertFeed(
-          url: fetched.url, title: fetched.feed.title.isEmpty ? host : fetched.feed.title,
-          siteURL: fetched.feed.siteURL, folder: folder)
-      else { throw ReaderError.alreadySubscribed }
-      try store(fetched, feedID: id)
-      feeds = try database.feeds()
-      scope = .feed(id)
-      reloadEntries()
-      Task { await loadMissingIcons() }
+      let title = fetched.feed.title.isEmpty ? host : fetched.feed.title
+      let item = HostedSubscription(url: fetched.url, title: title, folder: trimmedFolder)
+      try await runSerializedSubscription {
+        guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return }
+        let base = HostedSubscriptions.apiBase(for: self.subscriptionURL)
+        let reply = try await self.fetcher.addHostedSubscriptions([item], base: base)
+        guard self.subscriptionEpoch == startEpoch else { return }
+        self.subscriptionMutationGen &+= 1
+        self.subscriptionsSyncError = nil
+        let (insertedIDs, _) = try self.applyHostedList(reply.subscriptions)
+        guard reply.added > 0 else { throw ReaderError.alreadySubscribed }
+        let targetID = self.feeds.first { $0.url == fetched.url }?.id ?? insertedIDs.first
+        if let id = targetID {
+          try self.store(fetched, feedID: id)
+          self.feeds = try self.database.feeds()
+          self.scope = .feed(id)
+          self.reloadEntries()
+          Task { await self.loadMissingIcons() }
+          let extraIDs = insertedIDs.filter { $0 != id }
+          if !extraIDs.isEmpty {
+            Task { await self.refreshFeeds(ids: extraIDs) }
+          }
+        }
+      }
     case .list(let list):
-      guard try add(list, defaultFolder: folder) > 0 else { throw ReaderError.alreadySubscribed }
-      scope = .all
-      reloadEntries()
-      Task { await refreshAll() }
+      let items = Self.hostedItems(from: list, defaultFolder: trimmedFolder)
+      guard !items.isEmpty else { throw ReaderError.alreadySubscribed }
+      try await runSerializedSubscription {
+        guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return }
+        let base = HostedSubscriptions.apiBase(for: self.subscriptionURL)
+        let reply = try await self.fetcher.addHostedSubscriptions(items, base: base)
+        guard self.subscriptionEpoch == startEpoch else { return }
+        self.subscriptionMutationGen &+= 1
+        self.subscriptionsSyncError = nil
+        let (insertedIDs, _) = try self.applyHostedList(
+          reply.subscriptions, preferredScope: reply.added > 0 ? .all : nil)
+        guard reply.added > 0 else { throw ReaderError.alreadySubscribed }
+        self.scope = .all
+        self.reloadEntries()
+        if !insertedIDs.isEmpty {
+          Task { await self.refreshFeeds(ids: insertedIDs) }
+        }
+      }
     }
   }
 
-  public func rename(_ feed: Feed, to title: String) {
+  public func rename(_ feed: Feed, to title: String) async {
     let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !title.isEmpty else { return }
-    attempt {
-      try database.renameFeed(id: feed.id, title: title)
-      feeds = try database.feeds()
-      reloadEntries(keepingRead: true)
+    if subscriptionURL.isEmpty {
+      attempt {
+        try database.renameFeed(id: feed.id, title: title)
+        feeds = try database.feeds()
+        reloadEntries(keepingRead: true)
+      }
+      return
+    }
+    let startEpoch = subscriptionEpoch
+    do {
+      try await runSerializedSubscription {
+        guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return }
+        guard let current = self.feeds.first(where: { $0.id == feed.id }) else { return }
+        let base = HostedSubscriptions.apiBase(for: self.subscriptionURL)
+        let updated = try await self.fetcher.updateHostedSubscriptions(
+          [HostedSubscription(url: current.url, title: title, folder: current.folder)], base: base)
+        guard self.subscriptionEpoch == startEpoch else { return }
+        self.subscriptionMutationGen &+= 1
+        self.subscriptionsSyncError = nil
+        _ = try self.applyHostedList(updated)
+      }
+    } catch {
+      if subscriptionEpoch == startEpoch { fail(error) }
     }
   }
 
-  public func move(_ feed: Feed, toFolder folder: String) {
-    attempt {
-      try database.moveFeed(id: feed.id, folder: folder.trimmingCharacters(in: .whitespacesAndNewlines))
-      feeds = try database.feeds()
+  public func move(_ feed: Feed, toFolder folder: String) async {
+    let folder = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+    if subscriptionURL.isEmpty {
+      attempt {
+        try database.moveFeed(id: feed.id, folder: folder)
+        feeds = try database.feeds()
+      }
+      return
+    }
+    let startEpoch = subscriptionEpoch
+    do {
+      try await runSerializedSubscription {
+        guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return }
+        guard let current = self.feeds.first(where: { $0.id == feed.id }) else { return }
+        let base = HostedSubscriptions.apiBase(for: self.subscriptionURL)
+        let updated = try await self.fetcher.updateHostedSubscriptions(
+          [HostedSubscription(url: current.url, title: current.title, folder: folder)], base: base)
+        guard self.subscriptionEpoch == startEpoch else { return }
+        self.subscriptionMutationGen &+= 1
+        self.subscriptionsSyncError = nil
+        _ = try self.applyHostedList(updated)
+      }
+    } catch {
+      if subscriptionEpoch == startEpoch { fail(error) }
     }
   }
 
-  public func renameFolder(_ folder: String, to name: String) {
+  public func renameFolder(_ folder: String, to name: String) async {
     let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !name.isEmpty, name != folder else { return }
-    attempt {
-      try database.renameFolder(folder, to: name)
-      feeds = try database.feeds()
-      if scope == .folder(folder) { scope = .folder(name) }
+    if subscriptionURL.isEmpty {
+      attempt {
+        try database.renameFolder(folder, to: name)
+        feeds = try database.feeds()
+        if scope == .folder(folder) { scope = .folder(name) }
+      }
+      return
+    }
+    let startEpoch = subscriptionEpoch
+    do {
+      try await runSerializedSubscription {
+        guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return }
+        let targets = self.feeds.filter { $0.folder == folder }
+        guard !targets.isEmpty else { return }
+        let items = targets.map { HostedSubscription(url: $0.url, title: $0.title, folder: name) }
+        let base = HostedSubscriptions.apiBase(for: self.subscriptionURL)
+        let updated = try await self.fetcher.updateHostedSubscriptions(items, base: base)
+        guard self.subscriptionEpoch == startEpoch else { return }
+        self.subscriptionMutationGen &+= 1
+        self.subscriptionsSyncError = nil
+        let preferred: Scope? = self.scope == .folder(folder) ? .folder(name) : nil
+        _ = try self.applyHostedList(updated, preferredScope: preferred)
+      }
+    } catch {
+      if subscriptionEpoch == startEpoch { fail(error) }
     }
   }
 
-  public func delete(_ feed: Feed) {
-    attempt {
-      try database.deleteFeed(id: feed.id)
-      icons[feed.id] = nil
-      feeds = try database.feeds()
-      if scope == .feed(feed.id) || (scope == .folder(feed.folder) && !folders.contains(feed.folder)) {
-        scope = .all
+  public func delete(_ feed: Feed) async {
+    if subscriptionURL.isEmpty {
+      attempt {
+        try database.deleteFeed(id: feed.id)
+        icons[feed.id] = nil
+        feeds = try database.feeds()
+        if scope == .feed(feed.id) || (scope == .folder(feed.folder) && !folders.contains(feed.folder)) {
+          scope = .all
+        }
+        reloadEntries(keepingRead: true)
       }
-      reloadEntries(keepingRead: true)
+      return
+    }
+    let startEpoch = subscriptionEpoch
+    do {
+      try await runSerializedSubscription {
+        guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return }
+        guard let current = self.feeds.first(where: { $0.id == feed.id }) else { return }
+        let base = HostedSubscriptions.apiBase(for: self.subscriptionURL)
+        let updated = try await self.fetcher.deleteHostedSubscription(url: current.url, base: base)
+        guard self.subscriptionEpoch == startEpoch else { return }
+        self.subscriptionMutationGen &+= 1
+        self.subscriptionsSyncError = nil
+        _ = try self.applyHostedList(updated)
+      }
+    } catch {
+      if subscriptionEpoch == startEpoch { fail(error) }
     }
   }
 
   /// Adds the feeds that are not subscribed yet and returns how many were new.
   /// They have no entries until the next refresh.
-  public func importOPML(_ data: Data) throws -> Int {
-    try add(OPML.parse(data), defaultFolder: "")
+  public func importOPML(_ data: Data) async throws -> Int {
+    let list = OPML.parse(data)
+    if subscriptionURL.isEmpty {
+      return try add(list, defaultFolder: "")
+    }
+    let items = Self.hostedItems(from: list, defaultFolder: "")
+    guard !items.isEmpty else { return 0 }
+    let startEpoch = subscriptionEpoch
+    return try await runSerializedSubscription {
+      guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return 0 }
+      let base = HostedSubscriptions.apiBase(for: self.subscriptionURL)
+      let reply = try await self.fetcher.addHostedSubscriptions(items, base: base)
+      guard self.subscriptionEpoch == startEpoch else { return 0 }
+      self.subscriptionMutationGen &+= 1
+      self.subscriptionsSyncError = nil
+      _ = try self.applyHostedList(reply.subscriptions)
+      return reply.added
+    }
+  }
+
+  private static func hostedItems(from list: [OPMLFeed], defaultFolder: String) -> [HostedSubscription] {
+    list.compactMap { feed in
+      guard let url = try? FeedFetcher.normalize(feed.url) else { return nil }
+      let folder = (feed.folder.isEmpty ? defaultFolder : feed.folder).trimmingCharacters(in: .whitespacesAndNewlines)
+      return HostedSubscription(url: url.absoluteString, title: feed.title, folder: folder)
+    }
   }
 
   private func add(_ list: [OPMLFeed], defaultFolder: String) throws -> Int {
@@ -439,19 +745,55 @@ public final class ReaderStore {
 
   public func refreshAll() async {
     async let saved: Void = syncSaved()
-    await refresh(feedID: nil)
+    if !subscriptionURL.isEmpty {
+      await syncHostedSubscriptions()
+    }
+    if !isRefreshing {
+      isRefreshing = true
+      defer { isRefreshing = false }
+      if let states = try? database.fetchStates(feedID: nil), !states.isEmpty {
+        await fetchFeeds(states)
+      }
+      await drainPendingFetches()
+    }
     await saved
   }
 
   public func refresh(_ feed: Feed) async {
-    await refresh(feedID: feed.id)
-  }
-
-  private func refresh(feedID: Int64?) async {
-    guard !isRefreshing, let states = try? database.fetchStates(feedID: feedID), !states.isEmpty else { return }
+    guard !isRefreshing else { return }
     isRefreshing = true
     defer { isRefreshing = false }
+    if let states = try? database.fetchStates(feedID: feed.id), !states.isEmpty {
+      await fetchFeeds(states)
+    }
+    await drainPendingFetches()
+  }
 
+  private func refreshFeeds(ids: [Int64]) async {
+    guard !ids.isEmpty else { return }
+    if isRefreshing {
+      pendingFetchIDs.formUnion(ids)
+      return
+    }
+    isRefreshing = true
+    defer { isRefreshing = false }
+    if let states = try? database.fetchStates(feedIDs: ids), !states.isEmpty {
+      await fetchFeeds(states)
+    }
+    await drainPendingFetches()
+  }
+
+  private func drainPendingFetches() async {
+    while !pendingFetchIDs.isEmpty {
+      let ids = Array(pendingFetchIDs)
+      pendingFetchIDs.removeAll()
+      if let states = try? database.fetchStates(feedIDs: ids), !states.isEmpty {
+        await fetchFeeds(states)
+      }
+    }
+  }
+
+  private func fetchFeeds(_ states: [FeedFetchState]) async {
     let fetcher = fetcher
     await forEach(states) { state -> Result<FetchedFeed?, any Error> in
       do {
@@ -512,6 +854,7 @@ public final class ReaderStore {
 
   private func apply(_ result: Result<FetchedFeed?, any Error>, feedID: Int64) {
     do {
+      guard try database.feedExists(id: feedID) else { return }
       switch result {
       case .success(let fetched?): try store(fetched, feedID: feedID)
       case .success(nil): try database.recordNotModified(feedID: feedID)

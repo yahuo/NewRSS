@@ -28,9 +28,21 @@ struct SidebarView: View {
 
   var body: some View {
     List(selection: $selection) {
-      Label(store.title(for: .all), systemImage: "tray.full")
-        .badge(count: store.totalUnread)
-        .tag(Scope.all)
+      Label {
+        HStack(spacing: 4) {
+          Text(store.title(for: .all))
+          if let error = store.subscriptionsSyncError {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .font(.caption)
+              .foregroundStyle(.orange)
+              .help(error)
+          }
+        }
+      } icon: {
+        Image(systemName: "tray.full")
+      }
+      .badge(count: store.totalUnread)
+      .tag(Scope.all)
       Label {
         HStack(spacing: 4) {
           Text(store.title(for: .starred))
@@ -95,7 +107,9 @@ struct SidebarView: View {
       titleVisibility: .visible
     ) {
       Button("取消订阅", role: .destructive) {
-        if let deleting { store.delete(deleting) }
+        if let deleting {
+          Task { await store.delete(deleting) }
+        }
       }
     } message: {
       Text("它的文章和已读记录会一并删除。")
@@ -159,10 +173,10 @@ struct SidebarView: View {
         editing = .feedTitle(feed)
       }
       Menu("移动到") {
-        Button("不放入文件夹") { store.move(feed, toFolder: "") }
+        Button("不放入文件夹") { Task { await store.move(feed, toFolder: "") } }
           .disabled(feed.folder.isEmpty)
         ForEach(store.folders, id: \.self) { folder in
-          Button(folder) { store.move(feed, toFolder: folder) }
+          Button(folder) { Task { await store.move(feed, toFolder: folder) } }
             .disabled(feed.folder == folder)
         }
         Divider()
@@ -187,13 +201,17 @@ struct SidebarView: View {
   #endif
 
   private func commitEdit() {
-    switch editing {
-    case .feedTitle(let feed): store.rename(feed, to: text)
-    case .folderName(let folder): store.renameFolder(folder, to: text)
-    case .newFolder(let feed): store.move(feed, toFolder: text)
-    case nil: break
-    }
+    let current = editing
+    let value = text
     editing = nil
+    Task {
+      switch current {
+      case .feedTitle(let feed): await store.rename(feed, to: value)
+      case .folderName(let folder): await store.renameFolder(folder, to: value)
+      case .newFolder(let feed): await store.move(feed, toFolder: value)
+      case nil: break
+      }
+    }
   }
 }
 
