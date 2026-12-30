@@ -1,0 +1,638 @@
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+os.environ["no_proxy"] = "127.0.0.1"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
+
+from main import Reader  # noqa: E402
+
+RSS_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>%(title)s</title><link>%(site)s</link>
+<item><title>%(item_title)s</title><link>%(site)s/1</link><guid>%(guid)s</guid>
+  <pubDate>Tue, 14 Nov 2023 22:13:20 GMT</pubDate>
+  <description>&lt;p&gt;Body %(item_title)s&lt;/p&gt;</description></item>
+</channel></rss>"""
+
+PNG_ICON = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+
+
+class HostedServer:
+    """Mock NewRSS hosted subscriptions API + local RSS feeds & OPML."""
+
+    def __init__(self, prefix=""):
+        self.prefix = prefix.rstrip("/")
+        self.subscriptions = []  # [{"url": ..., "title": ..., "folder": ...}]
+        self.feeds = {}  # path+query -> (title, item_title, guid)
+        self.opml_body = ""
+        self.requests = []  # list of (method, path, query, body)
+        self.mode = "ok"  # "ok", "500", "201", "non_json", "bad_ok", "bad_list", "bad_item", "bad_types", "dup_url"
+        self.error_body = None
+        self.get_started = threading.Event()
+        self.get_release = None  # optional Event to stall GET /api/subscriptions
+        self.put_started = threading.Event()
+        self.put_release = None  # optional Event to stall PUT /api/subscriptions
+        self.lock = threading.Lock()
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def send_json(self, status, payload):
+                data = json.dumps(payload).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def send_raw(self, status, data, content_type):
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def api_path(self):
+                return owner.prefix + "/api/subscriptions"
+
+            def maybe_fail(self):
+                mode = owner.mode
+                if mode == "ok":
+                    return False
+                if mode == "500":
+                    body = owner.error_body if owner.error_body is not None else {"ok": False, "error": "server boom"}
+                    self.send_json(500, body)
+                    return True
+                if mode == "201":
+                    self.send_json(201, {"ok": True, "subscriptions": list(owner.subscriptions)})
+                    return True
+                if mode == "non_json":
+                    self.send_raw(200, b"<opml><body/></opml>", "application/xml")
+                    return True
+                if mode == "bad_ok":
+                    self.send_json(200, {"ok": False, "subscriptions": []})
+                    return True
+                if mode == "bad_list":
+                    self.send_json(200, {"ok": True, "subscriptions": {}})
+                    return True
+                if mode == "bad_item":
+                    self.send_json(200, {"ok": True, "subscriptions": ["not-an-object"]})
+                    return True
+                if mode == "bad_types":
+                    self.send_json(
+                        200,
+                        {"ok": True, "subscriptions": [{"url": "http://example.com/a", "title": 123, "folder": ""}]},
+                    )
+                    return True
+                if mode == "dup_url":
+                    u = owner.url + "/feed-a.xml"
+                    self.send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "subscriptions": [
+                                {"url": u, "title": "A1", "folder": ""},
+                                {"url": u, "title": "A2", "folder": ""},
+                            ],
+                        },
+                    )
+                    return True
+                return False
+
+            def do_GET(self):
+                split = urlsplit(self.path)
+                with owner.lock:
+                    owner.requests.append(("GET", split.path, split.query, None))
+                if split.path == self.api_path():
+                    owner.get_started.set()
+                    if owner.get_release is not None:
+                        owner.get_release.wait(timeout=5)
+                    if self.maybe_fail():
+                        return
+                    with owner.lock:
+                        snapshot = [dict(row) for row in owner.subscriptions]
+                    self.send_json(200, {"ok": True, "subscriptions": snapshot})
+                    return
+                if split.path == "/list.opml":
+                    self.send_raw(200, owner.opml_body.encode("utf-8"), "application/xml")
+                    return
+                key = self.path
+                if key in owner.feeds:
+                    title, item_title, guid = owner.feeds[key]
+                    xml = RSS_TEMPLATE % {
+                        "title": title,
+                        "site": owner.url,
+                        "item_title": item_title,
+                        "guid": guid,
+                    }
+                    self.send_raw(200, xml.encode("utf-8"), "application/rss+xml")
+                    return
+                self.send_json(404, {"ok": False, "error": "not found"})
+
+            def do_POST(self):
+                split = urlsplit(self.path)
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                body = json.loads(raw) if raw else {}
+                with owner.lock:
+                    owner.requests.append(("POST", split.path, split.query, body))
+                if split.path != self.api_path():
+                    self.send_json(404, {"ok": False, "error": "not found"})
+                    return
+                if self.maybe_fail():
+                    return
+                items = body.get("subscriptions") or []
+                with owner.lock:
+                    existing = {row["url"] for row in owner.subscriptions}
+                    added = 0
+                    for item in items:
+                        if item["url"] not in existing:
+                            owner.subscriptions.append({
+                                "url": item["url"],
+                                "title": item.get("title") or item["url"],
+                                "folder": item.get("folder") or "",
+                            })
+                            existing.add(item["url"])
+                            added += 1
+                    snapshot = [dict(row) for row in owner.subscriptions]
+                self.send_json(200, {"ok": True, "added": added, "subscriptions": snapshot})
+
+            def do_PUT(self):
+                split = urlsplit(self.path)
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                body = json.loads(raw) if raw else {}
+                with owner.lock:
+                    owner.requests.append(("PUT", split.path, split.query, body))
+                if split.path != self.api_path():
+                    self.send_json(404, {"ok": False, "error": "not found"})
+                    return
+                owner.put_started.set()
+                if owner.put_release is not None:
+                    owner.put_release.wait(timeout=5)
+                if self.maybe_fail():
+                    return
+                items = body.get("subscriptions") or []
+                with owner.lock:
+                    by_url = {row["url"]: row for row in owner.subscriptions}
+                    updated = 0
+                    for item in items:
+                        row = by_url.get(item["url"])
+                        if row is not None:
+                            row["title"] = item["title"] or item["url"]
+                            row["folder"] = item["folder"]
+                            updated += 1
+                    snapshot = [dict(row) for row in owner.subscriptions]
+                self.send_json(200, {"ok": True, "updated": updated, "subscriptions": snapshot})
+
+            def do_DELETE(self):
+                split = urlsplit(self.path)
+                with owner.lock:
+                    owner.requests.append(("DELETE", split.path, split.query, None))
+                if split.path != self.api_path():
+                    self.send_json(404, {"ok": False, "error": "not found"})
+                    return
+                if self.maybe_fail():
+                    return
+                params = parse_qs(split.query, keep_blank_values=True)
+                target = (params.get("url") or [""])[0]
+                with owner.lock:
+                    before = len(owner.subscriptions)
+                    owner.subscriptions = [row for row in owner.subscriptions if row["url"] != target]
+                    deleted = before - len(owner.subscriptions)
+                    snapshot = [dict(row) for row in owner.subscriptions]
+                self.send_json(200, {"ok": True, "deleted": deleted, "subscriptions": snapshot})
+
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:%d" % self.http.server_port
+        self.sub_url = self.url + self.prefix + "/subscriptions.opml"
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def register_feed(self, path, title, item_title, guid):
+        self.feeds[path] = (title, item_title, guid)
+        return self.url + path
+
+    def close(self):
+        self.http.shutdown()
+        self.http.server_close()
+
+
+class HostedSubscriptionsTests(unittest.TestCase):
+    def setUp(self):
+        self._saved_env = {k: os.environ.get(k) for k in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE")}
+        for key in self._saved_env:
+            os.environ.pop(key, None)
+        os.environ["LANG"] = "zh_CN.UTF-8"
+        self.folder = tempfile.TemporaryDirectory()
+        self.server = HostedServer()
+        self.messages = []
+        self.msg_lock = threading.Lock()
+        self.req_id = 0
+        self.reader = Reader(
+            os.path.join(self.folder.name, "data"),
+            os.path.join(self.folder.name, "cache"),
+            "/usr/bin/true",
+            self._emit,
+        )
+        self.feed_a = self.server.register_feed("/feed-a.xml", "Feed A", "Article A", "guid-a")
+        self.feed_b = self.server.register_feed("/feed-b.xml", "Feed B", "Article B", "guid-b")
+        self.feed_c = self.server.register_feed("/feed-c.xml", "Feed C", "Article C", "guid-c")
+        self.feed_q = self.server.register_feed("/feed?cat=tech&page=1", "Query Feed", "Query Article", "guid-q")
+
+    def _emit(self, message):
+        with self.msg_lock:
+            self.messages.append(message)
+
+    def tearDown(self):
+        self.settle()
+        self.server.close()
+        self.reader.store.db.close()
+        self.folder.cleanup()
+        for key, value in self._saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def ask(self, command, **arguments):
+        with self.msg_lock:
+            self.req_id += 1
+            rid = self.req_id
+        self.reader.handle(dict(arguments, id=rid, cmd=command))
+        with self.msg_lock:
+            reply = next(m for m in reversed(self.messages) if m.get("id") == rid)
+            self.messages.remove(reply)
+        return reply
+
+    def until(self, condition):
+        deadline = time.monotonic() + 5
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, "timed out")
+            time.sleep(0.01)
+
+    def settle(self):
+        self.until(
+            lambda: not self.reader.syncing.locked()
+            and not self.reader.sync_wanted.is_set()
+            and not self.reader.refreshing.locked()
+            and not self.reader.loading_icons.locked()
+            and not self.reader.saving
+        )
+
+    def test_url_validation_and_normalization(self):
+        for bad in ("ftp://example.com/subscriptions.opml", "http://bad host/subscriptions.opml"):
+            reply = self.ask("subscriptions_url", url=bad)
+            self.assertFalse(reply["ok"], bad)
+            self.assertEqual(reply["error"], "地址无效")
+        for unsupported in (
+            self.server.url,
+            self.server.url + "/opml.xml",
+            self.server.url + "/subscriptions.opml/",
+            self.server.url + "/subscriptions.opml?x=1",
+            self.server.url + "/subscriptions.opml#frag",
+        ):
+            reply = self.ask("subscriptions_url", url=unsupported)
+            self.assertFalse(reply["ok"], unsupported)
+            self.assertIn("/subscriptions.opml", reply["error"])
+        # English error text check.
+        self.ask("ui_language", value="en")
+        reply = self.ask("subscriptions_url", url=self.server.url + "/other.opml")
+        self.assertFalse(reply["ok"])
+        self.assertIn("/subscriptions.opml", reply["error"])
+        self.ask("ui_language", value="zh-Hans")
+
+        # Strips whitespace and prepends http:// when scheme is omitted.
+        self.server.subscriptions = [{"url": self.feed_a, "title": "A", "folder": ""}]
+        bare = "  " + self.server.sub_url.replace("http://", "") + "  "
+        saved = self.ask("subscriptions_url", url=bare)
+        self.assertTrue(saved["ok"])
+        self.assertEqual(saved["url"], self.server.sub_url)
+        self.settle()
+        self.assertEqual(self.ask("state")["subscriptions_url"], self.server.sub_url)
+
+    def test_initial_connect_reconciles_and_preserves_matching_feed_state(self):
+        # Local has Feed A (will stay with updated title/folder) and Feed B (extra, will be deleted).
+        fid_a = self.ask("add", input=self.feed_a, folder="OldFolder")["feed"]
+        fid_b = self.ask("add", input=self.feed_b, folder="Extra")["feed"]
+        self.settle()
+        entries_a = self.ask("entries", scope={"kind": "feed", "value": fid_a})["entries"]
+        self.assertEqual(len(entries_a), 1)
+        self.ask("read", entry=entries_a[0]["id"], read=True)
+        with self.reader.lock:
+            self.reader.store.set_icon(fid_a, PNG_ICON)
+
+        # Remote has Feed A (renamed + moved) and Feed C (new), does NOT have Feed B.
+        self.server.subscriptions = [
+            {"url": self.feed_a, "title": "Remote A", "folder": "AI/LLM"},
+            {"url": self.feed_c, "title": "Remote C", "folder": "News"},
+        ]
+        reply = self.ask("subscriptions_url", url=self.server.sub_url)
+        self.assertTrue(reply["ok"])
+        self.settle()
+
+        # Did not upload local Feed B; only GET /api/subscriptions was sent.
+        api_methods = [req[0] for req in self.server.requests if req[1] == "/api/subscriptions"]
+        self.assertEqual(api_methods, ["GET"])
+
+        feeds = {f["url"]: f for f in self.ask("state")["feeds"]}
+        self.assertEqual(set(feeds.keys()), {self.feed_a, self.feed_c})
+        # Matching URL keeps id, entries, read state, and icon; title and folder follow remote.
+        self.assertEqual(feeds[self.feed_a]["id"], fid_a)
+        self.assertEqual(feeds[self.feed_a]["title"], "Remote A")
+        self.assertEqual(feeds[self.feed_a]["folder"], "AI/LLM")
+        self.assertNotEqual(feeds[self.feed_a]["icon"], "")
+        entries_a_after = self.ask("entries", scope={"kind": "feed", "value": fid_a})["entries"]
+        self.assertEqual(len(entries_a_after), 1)
+        self.assertEqual(entries_a_after[0]["read"], 1)
+        # Deleted feed and its entries are gone.
+        self.assertEqual(self.ask("entries", scope={"kind": "feed", "value": fid_b})["entries"], [])
+        # Newly added Feed C was fetched automatically after saving URL.
+        entries_c = self.ask("entries", scope={"kind": "feed", "value": feeds[self.feed_c]["id"]})["entries"]
+        self.assertEqual(len(entries_c), 1)
+        self.assertEqual(entries_c[0]["title"], "Article C")
+
+    def test_valid_empty_list_clears_local_feeds(self):
+        self.ask("add", input=self.feed_a, folder="Local")
+        self.settle()
+        self.server.subscriptions = []
+        reply = self.ask("subscriptions_url", url=self.server.sub_url)
+        self.assertTrue(reply["ok"])
+        self.settle()
+        self.assertEqual(self.ask("state")["feeds"], [])
+        self.assertEqual(self.ask("entries", scope={"kind": "all"})["entries"], [])
+
+    def test_failures_leave_local_unchanged_and_do_not_save_url(self):
+        self.ask("add", input=self.feed_a, folder="Keep")
+        self.settle()
+        before_feeds = self.ask("state")["feeds"]
+
+        # Unreachable port.
+        dead = HostedServer()
+        dead_url = dead.sub_url
+        dead.close()
+        reply = self.ask("subscriptions_url", url=dead_url)
+        self.assertFalse(reply["ok"])
+        self.assertEqual(self.ask("state")["subscriptions_url"], "")
+        self.assertEqual(self.ask("state")["feeds"], before_feeds)
+
+        # 500, non-200 (201), non-JSON, bad ok, bad list, bad item, bad field types, duplicate URL.
+        for mode in ("500", "201", "non_json", "bad_ok", "bad_list", "bad_item", "bad_types", "dup_url"):
+            self.server.mode = mode
+            reply = self.ask("subscriptions_url", url=self.server.sub_url)
+            self.assertFalse(reply["ok"], mode)
+            self.assertEqual(self.ask("state")["subscriptions_url"], "", mode)
+            self.assertEqual(self.ask("state")["feeds"], before_feeds, mode)
+
+        # Now connect cleanly, then verify sync failures during refresh leave local untouched.
+        self.server.mode = "ok"
+        self.server.subscriptions = [{"url": self.feed_a, "title": "Feed A", "folder": "Keep"}]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+        for mode in ("500", "201", "non_json", "bad_ok", "bad_list", "bad_item", "bad_types"):
+            self.server.mode = mode
+            self.reader.refresh(wait=True)
+            state = self.ask("state")
+            self.assertTrue(state["subscriptions_sync_error"], mode)
+            self.assertEqual([f["url"] for f in state["feeds"]], [self.feed_a], mode)
+
+    def test_mutations_write_back_and_rollback_on_failure(self):
+        # Connect to empty list first.
+        self.server.subscriptions = []
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+
+        # 1. Add single feed (with query & ampersand in URL and "/" in folder name).
+        add_reply = self.ask("add", input=self.feed_q, folder="Tech/AI")
+        self.assertTrue(add_reply["ok"])
+        fid_q = add_reply["feed"]
+        self.settle()
+        self.assertEqual(
+            self.server.subscriptions,
+            [{"url": self.feed_q, "title": "Query Feed", "folder": "Tech/AI"}],
+        )
+        # Single feed already fetched before POST, so entries exist immediately.
+        self.assertEqual(len(self.ask("entries", scope={"kind": "feed", "value": fid_q})["entries"]), 1)
+
+        # Invalid feed URL fails before calling server.
+        self.server.requests.clear()
+        bad_add = self.ask("add", input=self.server.url + "/missing.xml")
+        self.assertFalse(bad_add["ok"])
+        self.assertEqual([r for r in self.server.requests if r[1] == "/api/subscriptions"], [])
+
+        # 2. Add via OPML URL.
+        self.server.opml_body = (
+            '<?xml version="1.0"?><opml version="2.0"><body>'
+            '<outline text="Group/One" title="Group/One">'
+            '<outline type="rss" text="Feed A" xmlUrl="%s"/>'
+            '</outline></body></opml>' % self.feed_a
+        )
+        opml_url_reply = self.ask("add", input=self.server.url + "/list.opml")
+        self.assertTrue(opml_url_reply["ok"])
+        self.assertEqual(opml_url_reply["added"], 1)
+        self.settle()
+        self.assertEqual(len(self.server.subscriptions), 2)
+
+        # 3. Add via OPML file.
+        opml_path = os.path.join(self.folder.name, "import.opml")
+        with open(opml_path, "w", encoding="utf-8") as file:
+            file.write(
+                '<?xml version="1.0"?><opml version="2.0"><body>'
+                '<outline text="Group/One" title="Group/One">'
+                '<outline type="rss" text="Feed B" xmlUrl="%s"/>'
+                '</outline></body></opml>' % self.feed_b
+            )
+        opml_file_reply = self.ask("add", input=opml_path)
+        self.assertTrue(opml_file_reply["ok"])
+        self.assertEqual(opml_file_reply["added"], 1)
+        self.settle()
+        self.assertEqual(len(self.server.subscriptions), 3)
+
+        # 4. Rename feed -> PUT with both title and folder.
+        self.server.requests.clear()
+        self.assertTrue(self.ask("rename", feed=fid_q, title="Renamed Query")["ok"])
+        put_req = next(r for r in self.server.requests if r[0] == "PUT")
+        self.assertEqual(
+            put_req[3],
+            {"subscriptions": [{"url": self.feed_q, "title": "Renamed Query", "folder": "Tech/AI"}]},
+        )
+
+        # 5. Move feed -> PUT with both title and folder.
+        self.server.requests.clear()
+        self.assertTrue(self.ask("move", feed=fid_q, folder="Group/One")["ok"])
+        put_req = next(r for r in self.server.requests if r[0] == "PUT")
+        self.assertEqual(
+            put_req[3],
+            {"subscriptions": [{"url": self.feed_q, "title": "Renamed Query", "folder": "Group/One"}]},
+        )
+
+        # 6. Rename folder -> ONE PUT submitting all feeds in that folder.
+        self.server.requests.clear()
+        self.assertTrue(self.ask("rename_folder", folder="Group/One", name="Dev/News")["ok"])
+        put_reqs = [r for r in self.server.requests if r[0] == "PUT"]
+        self.assertEqual(len(put_reqs), 1)
+        self.assertEqual(len(put_reqs[0][3]["subscriptions"]), 3)
+        self.assertTrue(all(item["folder"] == "Dev/News" for item in put_reqs[0][3]["subscriptions"]))
+
+        # 7. When server fails, every mutation returns error and leaves local DB unchanged.
+        before = self.ask("state")["feeds"]
+        self.server.mode = "500"
+        self.assertFalse(self.ask("add", input=self.feed_c)["ok"])
+        self.assertFalse(self.ask("rename", feed=fid_q, title="Should Not Stick")["ok"])
+        self.assertFalse(self.ask("move", feed=fid_q, folder="Other")["ok"])
+        self.assertFalse(self.ask("rename_folder", folder="Dev/News", name="Nope")["ok"])
+        self.assertFalse(self.ask("delete", feed=fid_q)["ok"])
+        self.assertEqual(self.ask("state")["feeds"], before)
+
+        # 8. Delete feed with & and ? in URL -> DELETE with percent-encoded query param.
+        self.server.mode = "ok"
+        self.assertTrue(self.ask("delete", feed=fid_q)["ok"])
+        self.assertEqual(
+            {row["url"] for row in self.server.subscriptions},
+            {self.feed_a, self.feed_b},
+        )
+        self.assertEqual(
+            {f["url"] for f in self.ask("state")["feeds"]},
+            {self.feed_a, self.feed_b},
+        )
+
+    def test_refresh_syncs_first_then_fetches_and_handles_sync_failure(self):
+        self.server.subscriptions = [{"url": self.feed_a, "title": "A", "folder": ""}]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+
+        # Another device adds Feed B on server.
+        self.server.subscriptions.append({"url": self.feed_b, "title": "B", "folder": ""})
+        # Timed refresh (older_than=900) syncs list first, then fetches newly added Feed B immediately.
+        self.reader.refresh(older_than=900, wait=True)
+        feeds = {f["url"]: f for f in self.ask("state")["feeds"]}
+        self.assertEqual(set(feeds.keys()), {self.feed_a, self.feed_b})
+        self.assertEqual(len(self.ask("entries", scope={"kind": "feed", "value": feeds[self.feed_b]["id"]})["entries"]), 1)
+
+        # When sync fails during refresh, error is recorded/notified, and existing feeds are still fetched.
+        self.server.feeds["/feed-a.xml"] = ("Feed A", "Article A2", "guid-a2")
+        self.server.mode = "500"
+        self.messages.clear()
+        self.reader.refresh(wait=True)
+        self.assertTrue(self.ask("state")["subscriptions_sync_error"])
+        self.assertTrue(any(m.get("event") == "notice" for m in self.messages))
+        entries_a = self.ask("entries", scope={"kind": "feed", "value": feeds[self.feed_a]["id"]})["entries"]
+        self.assertEqual({e["title"] for e in entries_a}, {"Article A", "Article A2"})
+
+    def test_earlier_get_does_not_overwrite_later_mutation(self):
+        self.server.subscriptions = [{"url": self.feed_a, "title": "Original", "folder": ""}]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+        fid_a = self.ask("state")["feeds"][0]["id"]
+
+        # Stall GET /api/subscriptions.
+        self.server.get_started.clear()
+        self.server.get_release = threading.Event()
+        sync_thread = threading.Thread(target=self.reader.sync_subscriptions)
+        sync_thread.start()
+        self.assertTrue(self.server.get_started.wait(timeout=3))
+
+        # While GET is stalled in-flight, complete a rename mutation.
+        # Note: our mock server mutates self.subscriptions during PUT, so to simulate an earlier
+        # GET response that already read the old state before PUT, return the old title when released.
+        old_snapshot = [{"url": self.feed_a, "title": "Original", "folder": ""}]
+        self.assertTrue(self.ask("rename", feed=fid_a, title="Updated")["ok"])
+        self.assertEqual(self.ask("state")["feeds"][0]["title"], "Updated")
+
+        # Temporarily swap server list back to old_snapshot right as the stalled GET reads it.
+        self.server.subscriptions = old_snapshot
+        self.server.get_release.set()
+        sync_thread.join(timeout=3)
+        self.assertFalse(sync_thread.is_alive())
+
+        # Local DB must still keep "Updated", NOT overwritten by earlier GET.
+        self.assertEqual(self.ask("state")["feeds"][0]["title"], "Updated")
+
+    def test_clearing_or_changing_url_invalidates_inflight_requests(self):
+        self.server.subscriptions = [{"url": self.feed_a, "title": "Server A", "folder": ""}]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+        fid_a = self.ask("state")["feeds"][0]["id"]
+
+        # 1. Stalled GET invalidated by clearing URL -> local feeds kept & unchanged.
+        self.server.get_started.clear()
+        self.server.get_release = threading.Event()
+        self.server.subscriptions = []  # would wipe local if applied!
+        sync_thread = threading.Thread(target=self.reader.sync_subscriptions)
+        sync_thread.start()
+        self.assertTrue(self.server.get_started.wait(timeout=3))
+
+        # Clear URL while GET is in flight.
+        clear_reply = self.ask("subscriptions_url", url="")
+        self.assertTrue(clear_reply["ok"])
+        self.assertEqual(clear_reply["url"], "")
+        self.server.get_release.set()
+        sync_thread.join(timeout=3)
+        self.assertFalse(sync_thread.is_alive())
+        # Local feed must still be preserved!
+        self.assertEqual([f["url"] for f in self.ask("state")["feeds"]], [self.feed_a])
+
+        # 2. Stalled PUT invalidated by clearing URL -> PUT response discarded, local DB untouched.
+        self.server.get_release = None
+        self.server.subscriptions = [{"url": self.feed_a, "title": "Server A", "folder": ""}]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+
+        self.server.put_started.clear()
+        self.server.put_release = threading.Event()
+        put_result = {}
+
+        def run_rename():
+            put_result["reply"] = self.ask("rename", feed=fid_a, title="Should Be Discarded")
+
+        t = threading.Thread(target=run_rename)
+        t.start()
+        self.assertTrue(self.server.put_started.wait(timeout=3))
+
+        self.assertTrue(self.ask("subscriptions_url", url="")["ok"])
+        self.server.put_release.set()
+        t.join(timeout=3)
+        self.assertFalse(t.is_alive())
+        self.assertFalse(put_result["reply"]["ok"])
+        self.assertEqual(self.ask("state")["feeds"][0]["title"], "Server A")
+
+    def test_empty_url_makes_no_requests_and_clearing_keeps_subscriptions(self):
+        self.server.requests.clear()
+        fid_a = self.ask("add", input=self.feed_a, folder="Local")["feed"]
+        self.ask("rename", feed=fid_a, title="Local Renamed")
+        self.ask("move", feed=fid_a, folder="Local2")
+        self.ask("rename_folder", folder="Local2", name="Local3")
+        self.reader.refresh(wait=True)
+        self.ask("delete", feed=fid_a)
+        self.assertEqual([r for r in self.server.requests if r[1] == "/api/subscriptions"], [])
+
+        # Connect, then clear URL -> stops syncing and keeps local subscriptions.
+        self.server.subscriptions = [{"url": self.feed_a, "title": "Kept", "folder": "F"}]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+        self.assertTrue(self.ask("subscriptions_url", url="")["ok"])
+        self.server.requests.clear()
+        self.reader.refresh(wait=True)
+        self.assertEqual([r for r in self.server.requests if r[1] == "/api/subscriptions"], [])
+        feeds = self.ask("state")["feeds"]
+        self.assertEqual([(f["url"], f["title"], f["folder"]) for f in feeds], [(self.feed_a, "Kept", "F")])
+
+    def test_subpath_base_url(self):
+        sub_server = HostedServer(prefix="/newrss")
+        self.addCleanup(sub_server.close)
+        sub_feed = sub_server.register_feed("/sub.xml", "Sub Feed", "Sub Item", "sub-1")
+        sub_server.subscriptions = [{"url": sub_feed, "title": "Sub Feed", "folder": ""}]
+        reply = self.ask("subscriptions_url", url=sub_server.sub_url)
+        self.assertTrue(reply["ok"])
+        self.settle()
+        self.assertTrue(any(r[1] == "/newrss/api/subscriptions" for r in sub_server.requests))
+        self.assertEqual([f["url"] for f in self.ask("state")["feeds"]], [sub_feed])
+
+
+if __name__ == "__main__":
+    unittest.main()

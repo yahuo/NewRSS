@@ -88,8 +88,16 @@ class Store:
             """
         )
 
-    def fetch_states(self, feed_id=None, older_than=None):
-        """Feeds to refresh: one, all, or those not fetched for `older_than` seconds."""
+    def fetch_states(self, feed_id=None, older_than=None, feed_ids=None):
+        """Feeds to refresh: one, a given set, all, or those not fetched for `older_than` seconds."""
+        if feed_ids is not None:
+            ids = [int(item) for item in feed_ids]
+            if not ids:
+                return []
+            return self._rows(
+                "SELECT id, url, etag, last_modified FROM feeds WHERE id IN (%s)" % ",".join("?" * len(ids)),
+                ids,
+            )
         return self._rows(
             """
             SELECT id, url, etag, last_modified FROM feeds
@@ -97,6 +105,61 @@ class Store:
             """,
             (feed_id, None if older_than is None else time.time() - older_than),
         )
+
+    def feed(self, feed_id):
+        rows = self._rows("SELECT id, url, title, site_url, folder FROM feeds WHERE id = ?", (feed_id,))
+        return rows[0] if rows else None
+
+    def feed_by_url(self, url):
+        rows = self._rows("SELECT id, url, title, site_url, folder FROM feeds WHERE url = ?", (url,))
+        return rows[0] if rows else None
+
+    def feeds_in_folder(self, folder):
+        return self._rows("SELECT id, url, title, site_url, folder FROM feeds WHERE folder = ?", (folder,))
+
+    def sync_feeds(self, items, subscriptions_url=None):
+        """Reconciles local feeds to match `items` in one transaction.
+
+        Feeds whose `url` stays keep their id, entries, read state and icon.
+        When `subscriptions_url` is given, it is saved in the same transaction.
+        Returns the ids of newly inserted feeds.
+        """
+        now = time.time()
+        added_ids = []
+        self.db.execute("BEGIN")
+        try:
+            existing = {
+                row["url"]: (row["id"], row["title"], row["folder"])
+                for row in self.db.execute("SELECT id, url, title, folder FROM feeds")
+            }
+            remote_urls = {item["url"] for item in items}
+            for item in items:
+                url = item["url"]
+                title = item["title"] or url
+                folder = item["folder"]
+                if url in existing:
+                    feed_id, old_title, old_folder = existing[url]
+                    if old_title != title or old_folder != folder:
+                        self.db.execute("UPDATE feeds SET title = ?, folder = ? WHERE id = ?", (title, folder, feed_id))
+                else:
+                    cursor = self.db.execute(
+                        "INSERT INTO feeds (url, title, site_url, folder, created_at) VALUES (?, ?, NULL, ?, ?)",
+                        (url, title, folder, now),
+                    )
+                    added_ids.append(cursor.lastrowid)
+            for url, (feed_id, _, _) in existing.items():
+                if url not in remote_urls:
+                    self.db.execute("DELETE FROM feeds WHERE id = ?", (feed_id,))
+            if subscriptions_url is not None:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                    ("subscriptions_url", subscriptions_url),
+                )
+            self.db.execute("COMMIT")
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
+        return added_ids
 
     def insert_feed(self, url, title, site_url, folder):
         """The new feed's id, or None when the address is already subscribed."""

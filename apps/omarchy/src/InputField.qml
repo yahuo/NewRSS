@@ -4,6 +4,8 @@ import QtQuick
 TextInput {
   id: root
 
+  property string placeholder: ""
+
   leftPadding: 11
   rightPadding: 11
   topPadding: 8
@@ -13,6 +15,19 @@ TextInput {
   selectionColor: Qt.alpha(theme.accent, 0.4)
   selectedTextColor: theme.foreground
   selectByMouse: true
+
+  Text {
+    anchors.left: parent.left
+    anchors.right: parent.right
+    anchors.verticalCenter: parent.verticalCenter
+    anchors.leftMargin: parent.leftPadding
+    anchors.rightMargin: parent.rightPadding
+    visible: root.placeholder !== "" && root.text === "" && !root.preeditText
+    text: root.placeholder
+    font: root.font
+    color: Qt.darker(theme.foreground, 1.4)
+    elide: Text.ElideRight
+  }
 
   Rectangle {
     z: -1

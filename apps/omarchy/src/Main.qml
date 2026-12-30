@@ -68,6 +68,11 @@ Window {
     property int starredCount: 0
     property string server: ""
     property string syncError: ""
+    property string subscriptionsUrl: ""
+    property string subscriptionsSyncError: ""
+    property bool subscriptionsSaving: false
+    property string subscriptionsSaveError: ""
+    property int subscriptionsTry: 0
     property bool refreshing: false
     // The service that translates subtitles; none without a base_url.
     property var ai: ({ base_url: "", api_key: "", model: "" })
@@ -315,6 +320,8 @@ Window {
         syncError = error
         starredCount = reply.starred
         server = reply.server || ""
+        subscriptionsUrl = reply.subscriptions_url || ""
+        subscriptionsSyncError = reply.subscriptions_sync_error || ""
         ai = reply.ai
         bilingual = reply.bilingual
         subtitleLanguage = reply.subtitle_language || ""
@@ -417,14 +424,29 @@ Window {
       allRows = all
       rows = all.filter(function(row, at) { return !hidden[at] })
       sidebar.contentY = y
+      sidebar.returnToBounds()
       pointerGate.reset()
-      if (indexOfRow(keyOf(scope), allRows) < 0) {
+      if (shown > 0 && article && article.feed_id) {
+        var feedAlive = false
+        for (i = 0; i < feeds.length; i++) {
+          if (feeds[i].id === article.feed_id) { feedAlive = true; break }
+        }
+        if (!feedAlive) {
+          article = null
+          shown = 0
+          shownStarred = false
+          if (pane === 2) pane = firstPane === 0 && rows.length <= 2 ? 0 : 1
+        }
+      }
+      var scopeLost = indexOfRow(keyOf(scope), allRows) < 0
+      if (scopeLost) {
         // What was shown is gone.
         scope = { kind: "all" }
         loadEntries()
       }
       var at = indexOfRow(cursor)
-      sidebarCursor = at < 0 ? indexOfRow(scopeRow()) : at
+      sidebarCursor = Math.max(0, at < 0 ? indexOfRow(scopeRow()) : at)
+      if (scopeLost || at < 0) sidebar.positionViewAtIndex(sidebarCursor, ListView.Contain)
     }
 
     function choose(index) {
@@ -755,6 +777,9 @@ Window {
       settingsOpen = true
       settingsSection = edit ? 1 : 0
       serverField.text = server
+      subscriptionsField.text = subscriptionsUrl
+      subscriptionsSaving = false
+      subscriptionsSaveError = ""
       aiAddress.text = ai.base_url
       aiKey.text = ai.api_key
       aiModel.text = ai.model
@@ -814,6 +839,28 @@ Window {
         serverField.text = reply.url
         if (pageScope.activeFocus) root.forceActiveFocus()
         sayKey(reply.url ? "notice.server_saved" : "notice.server_cleared")
+      })
+    }
+
+    function saveSubscriptionsUrl(text) {
+      subscriptionsTry += 1
+      var attempt = subscriptionsTry
+      subscriptionsSaving = true
+      subscriptionsSaveError = ""
+      ask("subscriptions_url", { url: text }, function(reply) {
+        if (attempt !== subscriptionsTry) return
+        subscriptionsSaving = false
+        subscriptionsSaveError = ""
+        subscriptionsUrl = reply.url
+        subscriptionsField.text = reply.url
+        if (pageScope.activeFocus) root.forceActiveFocus()
+        sayKey(reply.url ? "notice.subscriptions_url_saved" : "notice.subscriptions_url_cleared")
+        reload()
+      }, function(error) {
+        if (attempt !== subscriptionsTry) return
+        subscriptionsSaving = false
+        subscriptionsSaveError = error
+        say(error, true)
       })
     }
 
@@ -1086,7 +1133,7 @@ Window {
           IconButton {
             anchors.verticalCenter: parent.verticalCenter
             icon: "\uf013"
-            foreground: root.syncError ? theme.urgent : theme.foreground
+            foreground: (root.syncError || root.subscriptionsSyncError) ? theme.urgent : theme.foreground
             onClicked: root.openSettings()
           }
         }
@@ -1448,8 +1495,8 @@ Window {
           anchors.bottomMargin: 22
           value: (uiLanguageBox.expanded || subtitleLanguageBox.expanded) ? I18n.t("settings.hint_dropdown_open")
             : pageScope.activeFocus ? I18n.t("settings.hint_editing")
-            : pages.children[root.settingsSection].field ? I18n.t("settings.hint_edit")
             : pages.children[root.settingsSection] === subscriptions ? I18n.t("settings.hint_subscriptions")
+            : pages.children[root.settingsSection].field ? I18n.t("settings.hint_edit")
             : I18n.t("settings.hint_close")
           font.pixelSize: Sizes.caption
           color: root.dim
@@ -1540,6 +1587,49 @@ Window {
             SettingsPage {
               id: subscriptions
               title: I18n.t("settings.subscriptions.title")
+              field: subscriptionsField
+
+              FontText {
+                value: I18n.t("settings.subscriptions.url_label")
+                font.pixelSize: Sizes.subtitle
+              }
+
+              InputField {
+                id: subscriptionsField
+                width: parent.width
+                font.family: root.latin
+                font.pixelSize: Sizes.subtitle
+                placeholder: "http://192.168.1.10:8787/subscriptions.opml"
+                onTextEdited: root.subscriptionsSaveError = ""
+                onAccepted: root.saveSubscriptionsUrl(text)
+              }
+
+              FontText {
+                width: parent.width
+                wrapMode: Text.Wrap
+                value: I18n.t("settings.subscriptions.url_hint")
+                font.pixelSize: Sizes.bodySmall
+                color: root.dim
+              }
+
+              FontText {
+                width: parent.width
+                wrapMode: Text.Wrap
+                visible: value !== ""
+                value: root.subscriptionsSaving ? I18n.t("settings.subscriptions.url_saving")
+                  : root.subscriptionsSaveError ? root.subscriptionsSaveError
+                  : root.subscriptionsUrl && root.subscriptionsSyncError ? root.subscriptionsSyncError
+                  : root.subscriptionsUrl ? I18n.plural("settings.subscriptions.url_connected", root.feeds.length)
+                  : ""
+                font.pixelSize: Sizes.bodySmall
+                color: (root.subscriptionsSaveError || (root.subscriptionsUrl && root.subscriptionsSyncError)) ? theme.urgent : root.dim
+              }
+
+              Rectangle {
+                width: parent.width
+                height: 1
+                color: root.rule
+              }
 
               Row {
                 spacing: 10

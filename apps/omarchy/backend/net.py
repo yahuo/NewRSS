@@ -101,7 +101,7 @@ def get(url, etag=None, modified=None, accept=ACCEPT, limit=LIMIT):
         raise (FetchError(reason) if reason else _error("error.network")) from None
 
 
-def call(method, url, payload=None, token=None, timeout=TIMEOUT):
+def call(method, url, payload=None, token=None, timeout=TIMEOUT, expected_status=None, server_error=False):
     """A JSON request, to the NewRSS server or to the service that translates:
     its answer. `token` is sent as the bearer of the request, and not again
     to an address the server redirects to."""
@@ -117,9 +117,22 @@ def call(method, url, payload=None, token=None, timeout=TIMEOUT):
         if token:
             request.add_unredirected_header("Authorization", "Bearer " + token)
         with _opener.open(request, timeout=timeout) as response:
+            if expected_status is not None and response.status != expected_status:
+                raise FetchError("HTTP %d" % response.status, response.status)
             body = response.read(LIMIT)
     except urllib.error.HTTPError as error:
-        raise FetchError("HTTP %d" % error.code, error.code) from None
+        message = "HTTP %d" % error.code
+        try:
+            if server_error:
+                try:
+                    detail = json.loads(error.read(LIMIT))
+                except (OSError, ValueError):
+                    detail = None
+                if isinstance(detail, dict) and isinstance(detail.get("error"), str) and detail["error"].strip():
+                    message = detail["error"].strip()
+        finally:
+            error.close()
+        raise FetchError(message, error.code) from None
     except OSError as error:
         reason = str(getattr(error, "reason", None) or error)
         raise (FetchError(reason) if reason else _error("error.network")) from None

@@ -136,6 +136,44 @@ class StoreTests(unittest.TestCase):
         self.store.set_setting("server", "http://b.example:8787")
         self.assertEqual(self.store.setting("server"), "http://b.example:8787")
 
+    def test_sync_feeds_is_transactional_and_preserves_matching_feed(self):
+        self.store.upsert([item("a")], self.feed)
+        entry = self.store.entries(ALL, False)[0]
+        self.store.set_read(entry["id"], True)
+        self.store.set_icon(self.feed, b"\x89PNG")
+        extra = self.store.insert_feed("https://extra.example/feed", "Extra", None, "OLD")
+        self.store.upsert([item("x")], extra)
+
+        added = self.store.sync_feeds(
+            [
+                {"url": "https://example.com/feed", "title": "Renamed", "folder": "AI/LLM"},
+                {"url": "https://new.example/feed?a=1&b=2", "title": "New", "folder": "News"},
+            ],
+            subscriptions_url="http://127.0.0.1:8787/subscriptions.opml",
+        )
+        self.assertEqual(len(added), 1)
+        self.assertEqual(self.store.setting("subscriptions_url"), "http://127.0.0.1:8787/subscriptions.opml")
+        feeds = {row["url"]: row for row in self.store.feeds()}
+        self.assertEqual(set(feeds.keys()), {"https://example.com/feed", "https://new.example/feed?a=1&b=2"})
+        self.assertEqual(feeds["https://example.com/feed"]["id"], self.feed)
+        self.assertEqual(feeds["https://example.com/feed"]["title"], "Renamed")
+        self.assertEqual(feeds["https://example.com/feed"]["folder"], "AI/LLM")
+        self.assertEqual(self.store.icons(), {self.feed: b"\x89PNG"})
+        self.assertEqual(self.store.entries({"kind": "feed", "value": self.feed}, False)[0]["read"], 1)
+        self.assertEqual(self.store.entries({"kind": "feed", "value": extra}, False), [])
+
+        # Rollback on failure leaves both feeds and setting unchanged.
+        with self.assertRaises(Exception):
+            self.store.sync_feeds(
+                [{"url": "https://dup.example/1", "title": "1", "folder": ""}, {"url": "https://dup.example/1", "title": "2", "folder": ""}],
+                subscriptions_url="http://127.0.0.1:9999/subscriptions.opml",
+            )
+        self.assertEqual(self.store.setting("subscriptions_url"), "http://127.0.0.1:8787/subscriptions.opml")
+        self.assertEqual(
+            {row["url"] for row in self.store.feeds()},
+            {"https://example.com/feed", "https://new.example/feed?a=1&b=2"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
