@@ -19,9 +19,15 @@ private struct OPMLPanels: ViewModifier {
 
   func body(content: Content) -> some View {
     content
-      .fileImporter(isPresented: $importing, allowedContentTypes: [.opml, .xml]) { result in
-        importOPML(result)
-      }
+      #if os(iOS)
+        .sheet(isPresented: $importing) {
+          OPMLPicker { importOPML(.success($0)) }.ignoresSafeArea()
+        }
+      #else
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.opml, .xml]) { result in
+          importOPML(result)
+        }
+      #endif
       .fileExporter(
         isPresented: $exporting, document: OPMLDocument(data: store.exportOPML()), contentType: .opml,
         defaultFilename: "NewRSS"
@@ -46,6 +52,35 @@ private struct OPMLPanels: ViewModifier {
     }
   }
 }
+
+#if os(iOS)
+  /// Asks for a copy of the file, which `fileImporter` cannot. Opened in place, a file never reaches
+  /// an app that is signed with an app ID other than its bundle ID: the panel just stays open.
+  private struct OPMLPicker: UIViewControllerRepresentable {
+    let onPick: (URL) -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+      let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.opml, .xml], asCopy: true)
+      picker.delegate = context.coordinator
+      return picker
+    }
+
+    func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+      let onPick: (URL) -> Void
+
+      init(onPick: @escaping (URL) -> Void) { self.onPick = onPick }
+
+      // Called once the panel is gone, so an alert can show right away.
+      func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        if let url = urls.first { onPick(url) }
+      }
+    }
+  }
+#endif
 
 extension UTType {
   /// Declared in Info.plist: the system does not know OPML files by itself, and
