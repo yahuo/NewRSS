@@ -17,7 +17,7 @@ struct SidebarView: View {
     case folderName(String)
     case newFolder(Feed)
 
-    var title: String {
+    var title: LocalizedStringKey {
       switch self {
       case .feedTitle: "重命名订阅"
       case .folderName: "重命名文件夹"
@@ -28,12 +28,12 @@ struct SidebarView: View {
 
   var body: some View {
     List(selection: $selection) {
-      Label("全部", systemImage: "tray.full")
+      Label(store.title(for: .all), systemImage: "tray.full")
         .badge(count: store.totalUnread)
         .tag(Scope.all)
       Label {
         HStack(spacing: 4) {
-          Text("收藏")
+          Text(store.title(for: .starred))
           if let error = store.syncError {
             Image(systemName: "exclamationmark.triangle.fill")
               .font(.caption)
@@ -59,7 +59,7 @@ struct SidebarView: View {
         feedRow(feed)
       }
     }
-    .navigationTitle("NewRSS")
+    .navigationTitle(Text(verbatim: "NewRSS"))
     #if os(macOS)
       .navigationSplitViewColumnWidth(min: 200, ideal: 240)
     #endif
@@ -84,13 +84,14 @@ struct SidebarView: View {
         Button("添加订阅", systemImage: "plus") { presentation.addingFeed = true }
       }
     }
-    .alert(editing?.title ?? "", isPresented: .init(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
+    .alert(editing?.title ?? LocalizedStringKey(""), isPresented: .init(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
       TextField("名称", text: $text)
       Button("取消", role: .cancel) {}
       Button("好") { commitEdit() }
     }
     .confirmationDialog(
-      "取消订阅“\(deleting?.title ?? "")”？", isPresented: .init(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+      LocalizedStringKey("取消订阅“\(deleting?.title ?? "")”？"),
+      isPresented: .init(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
       titleVisibility: .visible
     ) {
       Button("取消订阅", role: .destructive) {
@@ -113,6 +114,7 @@ struct SidebarView: View {
           .contentShape(Rectangle())
       }
       .buttonStyle(.borderless)
+      .accessibilityLabel(LocalizedStringKey(collapsed.contains(folder) ? "展开文件夹" : "折叠文件夹"))
       Label(folder, systemImage: "folder")
     }
     .badge(count: store.unreadCount(inFolder: folder))

@@ -41,6 +41,7 @@ struct RootView: View {
     #if os(iOS)
       .fullScreenCover(item: $presentation.browser) { browser in
         NavigationStack { BrowserView(browser: browser) }
+          .environment(\.locale, store.effectiveLocale)
       }
     #endif
     .onChange(of: scope) { _, new in
@@ -58,10 +59,12 @@ struct RootView: View {
     }
     .sheet(isPresented: $presentation.addingFeed) {
       AddFeedSheet()
+        .environment(\.locale, store.effectiveLocale)
     }
     #if os(iOS)
       .sheet(isPresented: $presentation.showingSettings) {
         NavigationStack { SettingsView() }
+          .environment(\.locale, store.effectiveLocale)
       }
     #else
       .onChange(of: presentation.showingSettings) { _, wanted in

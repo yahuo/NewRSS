@@ -23,6 +23,33 @@ struct SavedList: Sendable {
   var etag: String
 }
 
+/// Result of a completed Read Later save job.
+enum SaveOutcome: Sendable {
+  case done
+  /// Failure reason returned by the server, or nil when the server gave none.
+  case failed(String?)
+}
+
+/// Placeholder HTML stored for Read Later items whose full text is no longer in
+/// the feed. The stored value stays language-neutral so switching interface
+/// languages never churns the database; display text is localized when rendered.
+enum ReadLaterPlaceholder {
+  private static let prefix = "<p><a href=\""
+  private static let suffix = "\">在 NewRSS 上阅读全文</a></p>"
+
+  static func storedHTML(server: String, itemID: Int64) -> String {
+    "\(prefix)\(HTMLText.escape(server))/articles/\(itemID)\(suffix)"
+  }
+
+  static func displayHTML(_ html: String, locale: Locale) -> String {
+    guard html.hasPrefix(prefix), html.hasSuffix(suffix) else { return html }
+    let href = html.dropFirst(prefix.count).dropLast(suffix.count)
+    guard !href.isEmpty, !href.contains("\""), !href.contains("<") else { return html }
+    let label = CoreStrings.string("在 NewRSS 上阅读全文", locale: locale)
+    return "\(prefix)\(href)\">\(HTMLText.escape(label))</a></p>"
+  }
+}
+
 /// The Read Later of a NewRSS server. The starred articles live there, so
 /// every device sees the same list.
 extension FeedFetcher {
@@ -69,7 +96,7 @@ extension FeedFetcher {
       let title = [item.title, text?.title].compactMap { $0 }.first { !$0.isEmpty }
       let date = [item.sourcePublishedAt, item.refreshedAt].compactMap { $0 }.first { !$0.isEmpty }
       // An item the feed no longer carries is read on the server.
-      let link = "<p><a href=\"\(HTMLText.escape(server))/articles/\(item.id)\">在 NewRSS 上阅读全文</a></p>"
+      let link = ReadLaterPlaceholder.storedHTML(server: server, itemID: item.id)
       return SavedItem(
         id: item.id, url: url, site: URL(string: url)?.host ?? "", title: title ?? url, author: text?.author,
         summary: text?.summary ?? "", contentHTML: text.map(\.contentHTML).flatMap { $0.isEmpty ? nil : $0 } ?? link,
@@ -86,16 +113,15 @@ extension FeedFetcher {
     return id
   }
 
-  /// How a job is doing: nil while it runs, then what it failed with, or an
-  /// empty text when the article is saved.
-  func outcome(ofJob id: String, server: String) async throws -> String? {
+  /// How a job is doing: nil while it runs, then `.done` or `.failed`.
+  func outcome(ofJob id: String, server: String) async throws -> SaveOutcome? {
     guard let path = id.addingPercentEncoding(withAllowedCharacters: Self.unreserved) else {
       throw ReaderError.badReply
     }
     let job: Job = try await call("GET", "\(server)/api/read-later/jobs/\(path)")
     switch job.status {
-    case "done": return ""
-    case "failed": return job.error.flatMap { $0.isEmpty ? nil : $0 } ?? "服务器没有说明原因"
+    case "done": return .done
+    case "failed": return .failed(job.error.flatMap { $0.isEmpty ? nil : $0 })
     default: return nil
     }
   }

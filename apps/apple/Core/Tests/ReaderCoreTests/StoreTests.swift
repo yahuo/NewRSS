@@ -70,7 +70,8 @@ import Testing
     let path = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).sqlite").path
     defer { try? FileManager.default.removeItem(atPath: path) }
 
-    let store = try ReaderStore(databasePath: path, fetcher: StubProtocol.fetcher())
+    let store = try ReaderStore(
+      databasePath: path, fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
     try await store.addFeed(url, folder: "Blogs")
     let feed = try #require(store.feeds.first)
     #expect(feed.title == "Example & Blog")

@@ -26,8 +26,11 @@ public enum ArticleHTML {
       + "src: local(\"\(file)\"), url(\"\(fontScheme):///\(file).ttf\"); }"
   }.joined(separator: "\n")
 
-  public static func page(entry: Entry, contentHTML: String, dateText: String) -> String {
+  public static func page(
+    entry: Entry, contentHTML: String, dateText: String, locale: Locale = InterfaceLanguage.system.locale()
+  ) -> String {
     let title = HTMLText.escape(entry.title)
+    let bodyHTML = entry.isSaved ? ReadLaterPlaceholder.displayHTML(contentHTML, locale: locale) : contentHTML
     let heading = entry.url.map { "<a href=\"\(HTMLText.escape($0))\">\(title)</a>" } ?? title
     // The page itself is loaded under the app's own address, so the entry's
     // address is what relative links and images in the feed's markup resolve against.
@@ -57,7 +60,7 @@ public enum ArticleHTML {
       <body>
       <header><h1>\(heading)</h1><p class="meta">\(meta)</p></header>
       \(video)
-      <article>\(contentHTML)</article>
+      <article>\(bodyHTML)</article>
       </body>
       </html>
       """

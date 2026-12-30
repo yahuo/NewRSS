@@ -12,6 +12,7 @@ extension View {
 
 private struct OPMLPanels: ViewModifier {
   @Environment(ReaderStore.self) private var store
+  @Environment(\.locale) private var locale
   @Binding var importing: Bool
   @Binding var exporting: Bool
 
@@ -32,7 +33,7 @@ private struct OPMLPanels: ViewModifier {
         isPresented: $exporting, document: OPMLDocument(data: store.exportOPML()), contentType: .opml,
         defaultFilename: "NewRSS"
       ) { result in
-        if case .failure(let error) = result { notice = error.localizedDescription }
+        if case .failure(let error) = result { notice = store.localizedDescription(for: error) }
       }
       .alert(notice ?? "", isPresented: .init(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
         Button("好") {}
@@ -45,10 +46,12 @@ private struct OPMLPanels: ViewModifier {
       let scoped = url.startAccessingSecurityScopedResource()
       defer { if scoped { url.stopAccessingSecurityScopedResource() } }
       let added = try store.importOPML(Data(contentsOf: url))
-      notice = added == 0 ? "没有新的订阅" : "已导入 \(added) 个订阅"
+      notice = added == 0
+        ? AppStrings.string("没有新的订阅", locale: locale)
+        : AppStrings.string("已导入 \(added) 个订阅", locale: locale)
       Task { await store.refreshAll() }
     } catch {
-      notice = error.localizedDescription
+      notice = store.localizedDescription(for: error)
     }
   }
 }

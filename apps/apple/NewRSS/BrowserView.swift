@@ -169,7 +169,10 @@ struct BrowserView: View {
   }
 
   private var reload: some View {
-    Button(browser.isLoading ? "停止" : "重新载入", systemImage: browser.isLoading ? "xmark.circle" : "arrow.clockwise") {
+    Button(
+      LocalizedStringKey(browser.isLoading ? "停止" : "重新载入"),
+      systemImage: browser.isLoading ? "xmark.circle" : "arrow.clockwise"
+    ) {
       browser.reloadOrStop()
     }
   }
