@@ -274,6 +274,24 @@ test('subscription folder order survives database reopen', (t) => {
   ]);
   db = fixture.reopen();
   assert.deepEqual(db.listSubscriptionFolders(), ['Gamma', 'Alpha', 'Beta', '00-FirstByName']);
+
+  // Emptying all folders and reopening still remembers that custom ordering was enabled.
+  for (const url of [
+    'https://example.com/1.xml',
+    'https://example.com/2.xml',
+    'https://example.com/3.xml',
+    'https://example.com/4.xml',
+  ]) {
+    db.deleteSubscription(url);
+  }
+  db = fixture.reopen();
+  assert.deepEqual(db.listSubscriptionFolders(), []);
+
+  const afterEmptyReopen = db.addSubscriptions([
+    { url: 'https://example.com/z.xml', title: 'Z', folder: 'Zeta' },
+    { url: 'https://example.com/a.xml', title: 'A', folder: 'Alpha' },
+  ]);
+  assert.deepEqual(afterEmptyReopen.folders, ['Zeta', 'Alpha']);
 });
 
 test('subscriptions preserve insertion order, slash folder names, and survive reopen untouched', (t) => {

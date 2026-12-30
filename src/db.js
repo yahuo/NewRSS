@@ -6,6 +6,8 @@ const { normalizeFolderPath, normalizeWhitespace } = require('./utils');
 
 const READ_LATER_JOB_STATUSES = new Set(['queued', 'running', 'done', 'failed']);
 const SUBSCRIPTION_FOLDER_COLLATOR = new Intl.Collator('zh-CN', { numeric: true });
+const SUBSCRIPTION_FOLDER_ORDER_SENTINEL = '';
+const SUBSCRIPTION_FOLDER_ORDER_SENTINEL_POSITION = -1;
 const READ_LATER_JOB_PATCH_FIELDS = new Map([
   ['status', 'status'],
   ['resultJson', 'result_json'],
@@ -654,8 +656,8 @@ class Database {
       return [];
     }
 
-    const savedOrder = this.listSavedSubscriptionFolderOrders();
-    if (!savedOrder.length) {
+    const { hasSavedOrder, folders: savedOrder } = this.readSubscriptionFolderOrderState();
+    if (!hasSavedOrder) {
       return Array.from(existingSet).sort(compareSubscriptionFolderNames);
     }
 
@@ -713,8 +715,7 @@ class Database {
 
   addSubscriptions(items, now = new Date().toISOString()) {
     return this.transaction(() => {
-      const savedOrder = this.listSavedSubscriptionFolderOrders();
-      const hasSavedOrder = savedOrder.length > 0;
+      const { hasSavedOrder, folders: savedOrder } = this.readSubscriptionFolderOrderState();
       let added = 0;
       const addedFolders = [];
       const seenAddedFolders = new Set();
@@ -777,8 +778,7 @@ class Database {
 
   updateSubscriptions(items, now = new Date().toISOString()) {
     return this.transaction(() => {
-      const savedOrder = this.listSavedSubscriptionFolderOrders();
-      const hasSavedOrder = savedOrder.length > 0;
+      const { hasSavedOrder, folders: savedOrder } = this.readSubscriptionFolderOrderState();
       const beforeByUrl = hasSavedOrder ? this.getSubscriptionFoldersByUrl() : null;
 
       const updatedUrls = new Set();
@@ -818,8 +818,8 @@ class Database {
       const deleted = Number(result.changes || 0);
       const subscriptions = this.listSubscriptions();
       if (deleted > 0) {
-        const savedOrder = this.listSavedSubscriptionFolderOrders();
-        if (savedOrder.length > 0) {
+        const { hasSavedOrder, folders: savedOrder } = this.readSubscriptionFolderOrderState();
+        if (hasSavedOrder) {
           const existingFolders = collectSubscriptionFoldersSet(subscriptions);
           const nextOrder = savedOrder.filter((folder) => existingFolders.has(folder));
           if (nextOrder.length !== savedOrder.length) {
@@ -835,8 +835,14 @@ class Database {
     });
   }
 
-  listSavedSubscriptionFolderOrders() {
-    return this.listSavedSubscriptionFolderOrdersStmt.all().map((row) => row.folder);
+  readSubscriptionFolderOrderState() {
+    const rows = this.listSavedSubscriptionFolderOrdersStmt.all();
+    return {
+      hasSavedOrder: rows.length > 0,
+      folders: rows
+        .map((row) => row.folder)
+        .filter((folder) => folder !== SUBSCRIPTION_FOLDER_ORDER_SENTINEL),
+    };
   }
 
   getSubscriptionFoldersByUrl() {
@@ -849,6 +855,10 @@ class Database {
 
   replaceSubscriptionFolderOrder(folders) {
     this.clearSubscriptionFolderOrdersStmt.run();
+    this.insertSubscriptionFolderOrderStmt.run(
+      SUBSCRIPTION_FOLDER_ORDER_SENTINEL,
+      SUBSCRIPTION_FOLDER_ORDER_SENTINEL_POSITION
+    );
     for (let position = 0; position < folders.length; position += 1) {
       this.insertSubscriptionFolderOrderStmt.run(folders[position], position);
     }
