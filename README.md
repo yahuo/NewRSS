@@ -408,7 +408,7 @@ ARTICLE_COOKIE_HEADER="NYT-S=...; nyt-a=..."
 - 文件夹、OPML 导入导出（在设置的「订阅」里）、未读/全部、全部标为已读、手动与定时刷新、站点图标
 - 中文用霞鹜文楷，英文用 JetBrains Mono；字体由 `apps/fonts/fetch.sh` 下载（约 53 MB），不入库
 - 收藏：在设置里填 NewRSS 服务器地址（例如 `192.168.1.10:8787`）。收藏一篇文章就是把它的原文地址存进 Read Later，取消收藏会把它从 Read Later 里永久删除；视频不能收藏
-- 视频字幕翻译：在设置的「AI 模型」里填 Base URL（OpenAI 兼容接口，通常以 `/v1` 结尾）和 API Key，再选择或填写模型名。之后看 YouTube 视频时自动显示中文字幕，用播放器的字幕按钮开关，「字幕样式」可改为中英双语；视频自带中文字幕时直接用它，不翻译；没有任何字幕的视频无法翻译。API Key 以明文存在本机数据库里
+- 视频字幕翻译：在设置的「AI 模型」里填 Base URL（OpenAI 兼容接口，通常以 `/v1` 结尾）和 API Key，再选择或填写模型名。之后看 YouTube 视频时自动翻译为所选目标语言字幕（默认跟随系统语言），用播放器的字幕按钮开关，「字幕样式」可选仅译文或双语；视频自带目标语言字幕时直接用它，不翻译；没有任何字幕的视频无法翻译。API Key 以明文存在本机数据库里
 
 ### iOS / macOS
 
@@ -851,7 +851,7 @@ ARTICLE_COOKIE_HEADER="NYT-S=...; nyt-a=..."
 - Folders, OPML import and export, unread/all, mark all read, manual and timed refresh, site icons
 - Chinese is set in LXGW WenKai and Latin text in JetBrains Mono; `apps/fonts/fetch.sh` downloads them (about 53 MB), they are not kept in the repository
 - Starring saves the article's original address to Read Later; removing the star deletes it from Read Later for good. Videos cannot be starred
-- Video subtitle translation: enter a base URL (an OpenAI-compatible API, usually ending in `/v1`) and an API key under "AI 模型" in Settings, then choose or type a model name. YouTube videos then show Chinese subtitles, switched by the player's own captions button; "字幕样式" adds the original line. Chinese subtitles that come with the video are used as they are, and a video without any captions cannot be translated. The API key is kept in plain text in the local database
+- Video subtitle translation: enter a base URL (an OpenAI-compatible API, usually ending in `/v1`) and an API key under "AI Model" in Settings, then choose or type a model name. YouTube videos then translate captions into the chosen target language (following the system language by default), switched by the player's own captions button; "Subtitle Style" switches between Translation Only and Bilingual. Subtitles already in the target language are used as they are, and a video without any captions cannot be translated. The API key is kept in plain text in the local database
 
 iOS / macOS (SwiftUI, iOS 17 / macOS 14 and later, no third-party dependencies):
 

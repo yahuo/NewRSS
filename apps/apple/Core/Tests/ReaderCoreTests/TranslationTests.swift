@@ -71,6 +71,142 @@ struct TranslationTests {
     #expect(try ReaderStore(databasePath: path).bilingual)
   }
 
+  @Test(arguments: [
+    (["zh-Hans-CN"], SubtitleLanguage.simplifiedChinese),
+    (["zh-Hant-TW"], SubtitleLanguage.traditionalChinese),
+    (["zh-Hant-CN"], SubtitleLanguage.traditionalChinese),
+    (["zh-Hans-TW"], SubtitleLanguage.simplifiedChinese),
+    (["zh-TW"], SubtitleLanguage.traditionalChinese),
+    (["zh-HK"], SubtitleLanguage.traditionalChinese),
+    (["zh-MO"], SubtitleLanguage.traditionalChinese),
+    (["zh-CN"], SubtitleLanguage.simplifiedChinese),
+    (["zh"], SubtitleLanguage.simplifiedChinese),
+    (["en-US"], SubtitleLanguage.english),
+    (["ja-JP"], SubtitleLanguage.japanese),
+    (["ko-KR"], SubtitleLanguage.korean),
+    (["fr-FR"], SubtitleLanguage.french),
+    (["de-DE"], SubtitleLanguage.german),
+    (["es-419"], SubtitleLanguage.spanish),
+    (["pt-BR"], SubtitleLanguage.portuguese),
+    (["ru-RU"], SubtitleLanguage.russian),
+    (["it-IT"], SubtitleLanguage.english),
+    (["it-IT", "zh-Hans-CN"], SubtitleLanguage.english),
+    ([""], SubtitleLanguage.english),
+    ([], SubtitleLanguage.english),
+  ])
+  func resolvesSystemSubtitleLanguage(preferred: [String], expected: SubtitleLanguage) {
+    #expect(SubtitleLanguage.system.resolved(preferredLanguages: preferred) == expected)
+    #expect(SubtitleLanguage.japanese.resolved(preferredLanguages: preferred) == .japanese)
+  }
+
+  @Test func defaultSubtitleLanguageDoesNotPersistAndFollowsSystemChanges() throws {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).sqlite").path
+    defer { try? FileManager.default.removeItem(atPath: path) }
+
+    var system = ["en-US"]
+    let store = try ReaderStore(databasePath: path, preferredLanguages: { system })
+    #expect(store.subtitleLanguage == .system)
+    #expect(store.systemSubtitleLanguage == .english)
+    #expect(store.effectiveSubtitleLanguage == .english)
+
+    let db = try Database(path: path)
+    #expect(try !db.hasSetting("subtitles.language"))
+
+    system = ["ja-JP"]
+    #expect(store.systemSubtitleLanguage == .japanese)
+    #expect(store.effectiveSubtitleLanguage == .japanese)
+
+    let reopened = try ReaderStore(databasePath: path, preferredLanguages: { ["zh-Hant-TW"] })
+    #expect(reopened.subtitleLanguage == .system)
+    #expect(reopened.effectiveSubtitleLanguage == .traditionalChinese)
+  }
+
+  @Test func chosenSubtitleLanguagePersistsAndClearingRestoresSystem() throws {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).sqlite").path
+    defer { try? FileManager.default.removeItem(atPath: path) }
+
+    let store = try ReaderStore(databasePath: path, preferredLanguages: { ["en-US"] })
+    try store.setSubtitleLanguage(.japanese)
+    #expect(store.subtitleLanguage == .japanese)
+    #expect(store.effectiveSubtitleLanguage == .japanese)
+
+    let reopened = try ReaderStore(databasePath: path, preferredLanguages: { ["en-US"] })
+    #expect(reopened.subtitleLanguage == .japanese)
+    #expect(reopened.effectiveSubtitleLanguage == .japanese)
+
+    try reopened.setSubtitleLanguage(.system)
+    let db = try Database(path: path)
+    #expect(try !db.hasSetting("subtitles.language"))
+    let reopenedSystem = try ReaderStore(databasePath: path, preferredLanguages: { ["pt-BR"] })
+    #expect(reopenedSystem.subtitleLanguage == .system)
+    #expect(reopenedSystem.effectiveSubtitleLanguage == .portuguese)
+  }
+
+  @Test func interfaceLanguageDoesNotAffectSubtitleLanguage() throws {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).sqlite").path
+    defer { try? FileManager.default.removeItem(atPath: path) }
+
+    let store = try ReaderStore(databasePath: path, preferredLanguages: { ["en-US"] })
+    try store.setLanguage(.simplifiedChinese)
+    #expect(store.effectiveLocale.identifier == "zh-Hans")
+    #expect(store.subtitleLanguage == .system)
+    #expect(store.systemSubtitleLanguage == .english)
+    #expect(store.effectiveSubtitleLanguage == .english)
+
+    let jaStore = try ReaderStore(databasePath: ":memory:", preferredLanguages: { ["ja-JP"] })
+    try jaStore.setLanguage(.simplifiedChinese)
+    #expect(jaStore.effectiveLocale.identifier == "zh-Hans")
+    #expect(jaStore.systemSubtitleLanguage == .japanese)
+    #expect(jaStore.effectiveSubtitleLanguage == .japanese)
+  }
+
+  @Test func promptIncludesChosenLanguageAndOmitsHardcodedChinese() async throws {
+    let url = "http://ai-lang.test/v1/chat/completions"
+    StubProtocol.set(url, answer("{\"id\":\"s1\",\"text\":\"こんにちは。\"}\n{\"id\":\"s2\",\"text\":\"さようなら。\"}"))
+    let store = try ReaderStore(
+      databasePath: ":memory:", fetcher: StubProtocol.fetcher(), preferredLanguages: { ["en-US"] })
+    try store.setSubtitleLanguage(.japanese)
+    try await store.setAI(AIModel(baseURL: "http://ai-lang.test/v1", apiKey: "key", name: "small"))
+
+    // Test translation from setAI uses the chosen subtitle language.
+    let testRequest = try #require(StubProtocol.requests(to: url).last)
+    let testBody = try #require(try JSONSerialization.jsonObject(with: testRequest.httpBody ?? Data()) as? [String: Any])
+    let testMessages = try #require(testBody["messages"] as? [[String: String]])
+    let testPrompt = try #require(testMessages.first?["content"])
+    #expect(testPrompt.contains("准确翻译成自然的 日本語。"))
+    #expect(!testPrompt.contains("简体中文"))
+    #expect(!testPrompt.contains("中文译文"))
+    #expect(testPrompt.contains("{\"id\":\"原始id\",\"text\":\"译文\"}"))
+
+    // Explicit target language override (e.g. a video loaded before settings changed).
+    _ = try await store.translate(lines, to: .french)
+    let frRequest = try #require(StubProtocol.requests(to: url).last)
+    let frBody = try #require(try JSONSerialization.jsonObject(with: frRequest.httpBody ?? Data()) as? [String: Any])
+    let frMessages = try #require(frBody["messages"] as? [[String: String]])
+    let frPrompt = try #require(frMessages.first?["content"])
+    #expect(frPrompt.contains("准确翻译成自然的 Français。"))
+    #expect(!frPrompt.contains("简体中文"))
+  }
+
+  @Test func preservesExistingBilingualSettingAcrossLanguageChanges() throws {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).sqlite").path
+    defer { try? FileManager.default.removeItem(atPath: path) }
+
+    // Simulate a database written by an older version with subtitles.bilingual = "1".
+    let db = try Database(path: path)
+    try db.setSetting("subtitles.bilingual", "1")
+
+    let store = try ReaderStore(databasePath: path, preferredLanguages: { ["en-US"] })
+    #expect(store.bilingual)
+    #expect(store.subtitleLanguage == .system)
+
+    try store.setSubtitleLanguage(.traditionalChinese)
+    let reopened = try ReaderStore(databasePath: path, preferredLanguages: { ["en-US"] })
+    #expect(reopened.bilingual)
+    #expect(reopened.subtitleLanguage == .traditionalChinese)
+    #expect(try db.setting("subtitles.bilingual") == "1")
+  }
+
   @Test func keepsTheSettingAndReportsWhatIsWrong() async throws {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
     defer { try? FileManager.default.removeItem(atPath: path) }

@@ -72,14 +72,27 @@ private enum Subtitles {
   static let world = WKContentWorld.world(name: "subtitles")
   static let handler = "translate"
 
-  static func scripts(bilingual: Bool) -> [WKUserScript] {
-    let start = "newrssSubtitles.start((items) => webkit.messageHandlers.\(handler).postMessage(items), \(bilingual));"
-    return [script("SubtitleHook", in: .page), script("Subtitles", in: world, then: start)]
+  static func scripts(bilingual: Bool, targetLanguage: SubtitleLanguage, locale: Locale) -> [WKUserScript] {
+    let code = targetLanguage.resolved().rawValue
+    let failureFormat = AppStrings.string("字幕翻译失败：{error}，点击重试", locale: locale)
+    let encodedCode = jsonString(code)
+    let encodedFailure = jsonString(failureFormat)
+    let hookLang = WKUserScript(
+      source: "globalThis.__newrssSubtitleLang = \(encodedCode);",
+      injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+    let start =
+      "newrssSubtitles.start((items) => webkit.messageHandlers.\(handler).postMessage({ items, language: \(encodedCode) }), \(bilingual), \(encodedCode), \(encodedFailure));"
+    return [hookLang, script("SubtitleHook", in: .page), script("Subtitles", in: world, then: start)]
   }
 
   private static func script(_ name: String, in world: WKContentWorld, then call: String = "") -> WKUserScript {
     let source = Bundle.main.url(forResource: name, withExtension: "js").flatMap { try? String(contentsOf: $0, encoding: .utf8) }
     return WKUserScript(source: (source ?? "") + call, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world)
+  }
+
+  private static func jsonString(_ value: String) -> String {
+    guard let data = try? JSONEncoder().encode(value) else { return "\"\"" }
+    return String(decoding: data, as: UTF8.self)
   }
 }
 
@@ -120,16 +133,22 @@ private struct WebView: PlatformViewRepresentable {
     context.coordinator.open = open
     // The subtitle settings take effect on the video that is open.
     let coordinator = context.coordinator
+    let subtitleLanguage = store.effectiveSubtitleLanguage
     guard coordinator.loadedID != entryID || coordinator.loadedLocale != locale || coordinator.loadedAI != store.ai
       || coordinator.loadedBilingual != store.bilingual
+      || coordinator.loadedSubtitleLanguage != subtitleLanguage
     else { return }
     context.coordinator.loadedID = entryID
     context.coordinator.loadedLocale = locale
     context.coordinator.loadedAI = store.ai
     context.coordinator.loadedBilingual = store.bilingual
+    context.coordinator.loadedSubtitleLanguage = subtitleLanguage
     let scripts = view.configuration.userContentController
     scripts.removeAllUserScripts()
-    if !store.ai.baseURL.isEmpty { Subtitles.scripts(bilingual: store.bilingual).forEach(scripts.addUserScript) }
+    if !store.ai.baseURL.isEmpty {
+      Subtitles.scripts(bilingual: store.bilingual, targetLanguage: subtitleLanguage, locale: locale)
+        .forEach(scripts.addUserScript)
+    }
     context.coordinator.pendingLoads += 1
     view.loadHTMLString(page(), baseURL: baseURL)
   }
@@ -148,6 +167,7 @@ private struct WebView: PlatformViewRepresentable {
     var loadedLocale: Locale?
     var loadedAI: AIModel?
     var loadedBilingual: Bool?
+    var loadedSubtitleLanguage: SubtitleLanguage?
     /// Shows a page in the built-in browser.
     var open: (URL) -> Void = { _ in }
     /// Loads the app started that the policy below has not let through yet.
@@ -157,15 +177,23 @@ private struct WebView: PlatformViewRepresentable {
       self.store = store
     }
 
-    /// Translates the lines `Subtitles.js` asks for.
+    /// Translates the lines `Subtitles.js` asks for, using the target language
+    /// the page was loaded with.
     func userContentController(
       _ controller: WKUserContentController, didReceive message: WKScriptMessage
     ) async -> (Any?, String?) {
-      let lines = (message.body as? [[String: String]] ?? []).compactMap { item in
+      let payload = message.body as? [String: Any]
+      let rawItems = (payload?["items"] as? [[String: String]]) ?? (message.body as? [[String: String]] ?? [])
+      let lines = rawItems.compactMap { item in
         item["id"].flatMap { id in item["text"].map { SubtitleLine(id: id, text: $0) } }
       }
+      let targetLanguage =
+        (payload?["language"] as? String)
+        .flatMap(SubtitleLanguage.init(rawValue:))
+        .flatMap { $0 == .system ? nil : $0 }
+        ?? loadedSubtitleLanguage ?? store.effectiveSubtitleLanguage
       do {
-        return (try await store.translate(lines), nil)
+        return (try await store.translate(lines, to: targetLanguage), nil)
       } catch {
         return (nil, store.localizedDescription(for: error))
       }
