@@ -1,7 +1,11 @@
 """Subscriptions and entries in SQLite. Same schema as the Apple app."""
 
+import ctypes
+import ctypes.util
+from functools import cmp_to_key
 import re
 import sqlite3
+import threading
 import time
 
 FOLDER_ORDER_SENTINEL = ""
@@ -58,12 +62,90 @@ CREATE TABLE IF NOT EXISTS folder_orders (
 """
 
 
-def _folder_sort_key(name):
+def _fallback_folder_sort_key(name):
     parts = re.split(r"(\d+)", name)
     return (
         [(0, int(part)) if part.isdigit() else (1, part.casefold()) for part in parts],
         name,
     )
+
+
+_ICU_LOCK = threading.Lock()
+_ICU_COLLATOR = None  # False when unavailable, or (coll, ucol_strcollUTF8)
+
+
+def _load_icu_collator():
+    """Loads system ICU (libicui18n on Linux, libicucore on macOS) for zh-CN
+    numeric collation matching the server's Intl.Collator('zh-CN', { numeric: true })."""
+    candidates = []
+    for lib_name in ("icui18n", "icucore"):
+        found = ctypes.util.find_library(lib_name)
+        if found:
+            candidates.append(found)
+    candidates.append("/usr/lib/libicucore.dylib")
+    for path in candidates:
+        try:
+            lib = ctypes.CDLL(path)
+        except OSError:
+            continue
+        match = re.search(r"\.so\.(\d+)", path)
+        suffixes = ["_" + match.group(1), ""] if match else [""]
+        for suffix in suffixes:
+            try:
+                ucol_open = getattr(lib, "ucol_open" + suffix)
+                ucol_set_attr = getattr(lib, "ucol_setAttribute" + suffix)
+                ucol_strcoll = getattr(lib, "ucol_strcollUTF8" + suffix)
+                ucol_close = getattr(lib, "ucol_close" + suffix)
+            except AttributeError:
+                continue
+            ucol_open.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int)]
+            ucol_open.restype = ctypes.c_void_p
+            ucol_set_attr.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+            ucol_strcoll.argtypes = [
+                ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int32,
+                ctypes.c_char_p, ctypes.c_int32, ctypes.POINTER(ctypes.c_int),
+            ]
+            ucol_strcoll.restype = ctypes.c_int
+            ucol_close.argtypes = [ctypes.c_void_p]
+            status = ctypes.c_int(0)
+            coll = ucol_open(b"zh-CN", ctypes.byref(status))
+            if not coll or status.value > 0:
+                if coll:
+                    ucol_close(coll)
+                continue
+            status = ctypes.c_int(0)
+            # UCOL_NUMERIC_COLLATION = 7, UCOL_ON = 17
+            ucol_set_attr(coll, 7, 17, ctypes.byref(status))
+            if status.value > 0:
+                ucol_close(coll)
+                continue
+            return coll, ucol_strcoll
+    return False
+
+
+def _sort_folders(names):
+    global _ICU_COLLATOR
+    names = list(names)
+    if len(names) <= 1:
+        return names
+    with _ICU_LOCK:
+        if _ICU_COLLATOR is None:
+            _ICU_COLLATOR = _load_icu_collator()
+        icu = _ICU_COLLATOR
+        if icu:
+            coll, ucol_strcoll = icu
+
+            def compare(left, right):
+                lb = left.encode("utf-8")
+                rb = right.encode("utf-8")
+                status = ctypes.c_int(0)
+                diff = ucol_strcoll(coll, lb, len(lb), rb, len(rb), ctypes.byref(status))
+                if diff != 0:
+                    return diff
+                return -1 if left < right else (1 if left > right else 0)
+
+            return sorted(names, key=cmp_to_key(compare))
+    return sorted(names, key=_fallback_folder_sort_key)
 
 # `saved` is a copy of the Read Later list on the NewRSS server, replaced by
 # every sync; `id` is the server's. Among entries such a row goes by its
@@ -166,7 +248,7 @@ class Store:
             if folder in existing and folder not in included:
                 included.add(folder)
                 ordered.append(folder)
-        missing = sorted((folder for folder in existing if folder not in included), key=_folder_sort_key)
+        missing = _sort_folders(folder for folder in existing if folder not in included)
         ordered.extend(missing)
         return ordered
 
@@ -180,7 +262,7 @@ class Store:
             return []
         has_saved, saved = self._read_folder_order_state()
         if not has_saved:
-            return sorted(existing, key=_folder_sort_key)
+            return _sort_folders(existing)
         return self._merge_folder_order(saved, existing)
 
     def set_folder_order(self, requested_folders):

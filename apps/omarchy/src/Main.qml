@@ -323,8 +323,9 @@ Window {
       loadEntries()
     }
 
-    function loadState(followKey) {
+    function loadState(followKey, done) {
       var target = typeof followKey === "string" ? followKey : ""
+      var finish = typeof done === "function" ? done : null
       ask("state", {}, function(reply) {
         var error = reply.sync_error || ""
         if (error && error !== syncError) say(error, true)
@@ -346,7 +347,11 @@ Window {
           false
         )
         showFeeds(reply.feeds, reply.folders, target)
-      })
+        if (finish) finish()
+      }, finish ? function(error) {
+        finish()
+        say(error, true)
+      } : null)
     }
 
     function keyOf(row) {
@@ -522,10 +527,14 @@ Window {
       var key = "folder:" + name
       pendingFolderMoves += 1
       ask("move_folder", { folder: name, delta: delta }, function(reply) {
-        pendingFolderMoves = Math.max(0, pendingFolderMoves - 1)
         if (reply.moved) {
-          loadState(key)
+          if (reply.folders) showFeeds(feeds, reply.folders, key)
+          loadState(key, function() {
+            pendingFolderMoves = Math.max(0, pendingFolderMoves - 1)
+          })
           loadEntries()
+        } else {
+          pendingFolderMoves = Math.max(0, pendingFolderMoves - 1)
         }
       }, function(error) {
         pendingFolderMoves = Math.max(0, pendingFolderMoves - 1)

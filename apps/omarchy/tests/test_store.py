@@ -180,30 +180,32 @@ class StoreTests(unittest.TestCase):
         self.store.insert_feed("https://example.com/f2", "F2", None, "Folder 2")
         self.store.insert_feed("https://example.com/f3", "F3", None, "Alpha")
         self.store.insert_feed("https://example.com/f4", "F4", None, "")
-        # Default order before customization: sorted by name (natural order).
-        self.assertEqual(self.store.folders(), ["Alpha", "Folder 2", "Folder 10", "TECH"])
+        self.store.insert_feed("https://example.com/f_zh1", "ZH1", None, "新闻")
+        self.store.insert_feed("https://example.com/f_zh2", "ZH2", None, "科技")
+        # Default order before customization: zh-CN numeric collation matching the server.
+        self.assertEqual(self.store.folders(), ["科技", "新闻", "Alpha", "Folder 2", "Folder 10", "TECH"])
 
         # Custom order persists and new folders append to the end.
         self.assertEqual(
-            self.store.set_folder_order(["TECH", "Folder 10", "Alpha", "Folder 2"]),
-            ["TECH", "Folder 10", "Alpha", "Folder 2"],
+            self.store.set_folder_order(["TECH", "Folder 10", "Alpha", "Folder 2", "新闻", "科技"]),
+            ["TECH", "Folder 10", "Alpha", "Folder 2", "新闻", "科技"],
         )
         new_id = self.store.insert_feed("https://example.com/f5", "F5", None, "AAA")
-        self.assertEqual(self.store.folders(), ["TECH", "Folder 10", "Alpha", "Folder 2", "AAA"])
+        self.assertEqual(self.store.folders(), ["TECH", "Folder 10", "Alpha", "Folder 2", "新闻", "科技", "AAA"])
 
         # Renaming a folder to a new name keeps its position.
         self.store.rename_folder("Folder 10", "Beta")
-        self.assertEqual(self.store.folders(), ["TECH", "Beta", "Alpha", "Folder 2", "AAA"])
+        self.assertEqual(self.store.folders(), ["TECH", "Beta", "Alpha", "Folder 2", "新闻", "科技", "AAA"])
 
         # Renaming a folder to an existing name merges and keeps the existing folder's position.
         self.store.rename_folder("TECH", "Folder 2")
-        self.assertEqual(self.store.folders(), ["Beta", "Alpha", "Folder 2", "AAA"])
+        self.assertEqual(self.store.folders(), ["Beta", "Alpha", "Folder 2", "新闻", "科技", "AAA"])
 
         # Emptying a folder via move or delete removes its saved position; recreating appends at end.
         self.store.move_feed(new_id, "")
-        self.assertEqual(self.store.folders(), ["Beta", "Alpha", "Folder 2"])
+        self.assertEqual(self.store.folders(), ["Beta", "Alpha", "Folder 2", "新闻", "科技"])
         self.store.move_feed(new_id, "AAA")
-        self.assertEqual(self.store.folders(), ["Beta", "Alpha", "Folder 2", "AAA"])
+        self.assertEqual(self.store.folders(), ["Beta", "Alpha", "Folder 2", "新闻", "科技", "AAA"])
 
         # Deleting all feeds keeps the custom-order mode (sentinel), so newly added folders follow insertion order.
         for row in self.store.feeds():
