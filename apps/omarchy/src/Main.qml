@@ -93,7 +93,8 @@ Window {
 
     property string notice: ""
     property bool noticeIsError: false
-    property var prompt: null           // { title, field, done }
+    property var prompt: null           // { title, field, choices, done }
+    property int promptCursor: 0
     property bool settingsOpen: false
     property int settingsSection: 0
     // How the last try of the translating service went.
@@ -137,7 +138,12 @@ Window {
 
     Keys.onPressed: function(event) {
       // A text field has the keys while it is shown.
-      if (prompt !== null && prompt.field) return
+      if (prompt !== null && prompt.field) {
+        if (event.key === Qt.Key_Escape) cancel()
+        event.accepted = true
+        return
+      }
+      if (prompt !== null && prompt.choices) { promptKey(event); return }
       if (settingsOpen) { settingsKey(event); return }
       event.accepted = true
       switch (event.key) {
@@ -409,8 +415,25 @@ Window {
     function moveToFolder() {
       var row = managed("feed")
       if (!row) return
-      askFor("移到文件夹（留空则移出文件夹）", row.folder, function(text) {
-        ask("move", { feed: row.value, folder: text }, reload)
+      var feed = row.value, current = row.folder, initial = 0, i, folder
+      var choices = [{ kind: "none", label: "不放入文件夹", value: "", current: current === "" }]
+      for (i = 0; i < allRows.length; i++) {
+        if (allRows[i].kind !== "folder") continue
+        folder = allRows[i].value
+        if (folder === current) initial = choices.length
+        choices.push({ kind: "folder", label: folder, value: folder, current: folder === current })
+      }
+      choices.push({ kind: "new", label: "新建文件夹…", value: "", current: false })
+      chooseFrom("移到文件夹", choices, initial, function(choice) {
+        if (choice.kind === "new") {
+          askFor("新建文件夹", "", function(text) {
+            var name = text.trim()
+            if (!name) return
+            ask("move", { feed: feed, folder: name }, reload)
+          })
+          return
+        }
+        if (choice.value !== current) ask("move", { feed: feed, folder: choice.value }, reload)
       })
     }
 
@@ -578,7 +601,47 @@ Window {
       prompt = { title: title, field: false, done: done }
     }
 
+    function chooseFrom(title, choices, initial, done) {
+      promptCursor = Math.max(0, Math.min(choices.length - 1, initial))
+      var opened = { title: title, field: false, choices: choices, done: done }
+      prompt = opened
+      choiceList.positionViewAtIndex(promptCursor, ListView.Center)
+      Qt.callLater(function() {
+        if (prompt === opened) choiceList.positionViewAtIndex(promptCursor, ListView.Center)
+      })
+    }
+
+    function moveChoice(delta) {
+      if (!prompt || !prompt.choices || prompt.choices.length === 0) return
+      promptCursor = Math.max(0, Math.min(prompt.choices.length - 1, promptCursor + delta))
+      choiceList.positionViewAtIndex(promptCursor, ListView.Contain)
+    }
+
+    function pickChoice(index) {
+      if (!prompt || !prompt.choices || index < 0 || index >= prompt.choices.length) return
+      promptCursor = index
+      var choice = prompt.choices[index]
+      var done = prompt.done
+      cancel()
+      done(choice)
+    }
+
+    function promptKey(event) {
+      event.accepted = true
+      switch (event.key) {
+      case Qt.Key_Escape: cancel(); return
+      case Qt.Key_Down: moveChoice(1); return
+      case Qt.Key_Up: moveChoice(-1); return
+      case Qt.Key_Return:
+      case Qt.Key_Enter: pickChoice(promptCursor); return
+      }
+      if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
+      if (event.text === "j") moveChoice(1)
+      else if (event.text === "k") moveChoice(-1)
+    }
+
     function answer(text) {
+      if (!prompt) return
       var done = prompt.done
       cancel()
       done(text)
@@ -1621,6 +1684,7 @@ Window {
           spacing: 12
 
           FontText {
+            id: promptTitle
             width: parent.width
             value: root.prompt ? root.prompt.title : ""
             wrapMode: Text.Wrap
@@ -1635,11 +1699,87 @@ Window {
             font.family: root.latin
             font.pixelSize: Sizes.subtitle
             onAccepted: root.answer(text)
+            Keys.onReturnPressed: root.answer(text)
+            Keys.onEnterPressed: root.answer(text)
             Keys.onEscapePressed: root.cancel()
           }
 
+          Item {
+            id: choiceBox
+            readonly property int maxHeight: Math.max(
+              Sizes.row,
+              Math.min(
+                12 * (Sizes.row + choiceList.spacing) - choiceList.spacing,
+                Math.floor(root.height - 80 - promptTitle.height - promptHint.height - 60)
+              )
+            )
+            readonly property int naturalHeight: choiceList.count > 0
+              ? choiceList.count * (Sizes.row + choiceList.spacing) - choiceList.spacing
+              : 0
+
+            width: parent.width
+            height: visible ? Math.min(naturalHeight, maxHeight) : 0
+            visible: root.prompt !== null && !!root.prompt.choices
+
+            ListView {
+              id: choiceList
+              width: parent.width - (choiceScroll.visible ? 8 : 0)
+              height: parent.height
+              clip: true
+              boundsBehavior: Flickable.StopAtBounds
+              spacing: 1
+              model: root.prompt && root.prompt.choices ? root.prompt.choices : []
+
+              delegate: RowSurface {
+                id: choice
+                required property int index
+                required property var modelData
+
+                width: choiceList.width
+                height: Sizes.row
+                hasCursor: index === root.promptCursor
+                current: choice.modelData.current
+
+                FontText {
+                  anchors.left: parent.left
+                  anchors.leftMargin: 10
+                  anchors.right: checkMark.visible ? checkMark.left : parent.right
+                  anchors.rightMargin: checkMark.visible ? 8 : 10
+                  anchors.verticalCenter: parent.verticalCenter
+                  height: implicitHeight
+                  value: choice.modelData.label
+                  font.pixelSize: Sizes.subtitle
+                  color: choice.modelData.kind === "new" ? theme.accent : theme.foreground
+                }
+
+                Text {
+                  id: checkMark
+                  anchors.right: parent.right
+                  anchors.rightMargin: 10
+                  anchors.verticalCenter: parent.verticalCenter
+                  visible: choice.modelData.current
+                  text: "\uf00c"
+                  color: theme.accent
+                  font.family: root.latin
+                  font.pixelSize: Sizes.bodySmall
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  onClicked: root.pickChoice(choice.index)
+                }
+              }
+            }
+
+            ScrollMark {
+              id: choiceScroll
+              view: choiceList
+            }
+          }
+
           FontText {
-            value: "Enter 确认 · Esc 取消"
+            id: promptHint
+            value: root.prompt && root.prompt.choices ? "j / k 选择 · Enter 确认 · Esc 取消" : "Enter 确认 · Esc 取消"
             font.pixelSize: Sizes.caption
             color: root.dim
           }
