@@ -1,15 +1,11 @@
 const { JSDOM } = require('jsdom');
-const { normalizeFolderPath, normalizeWhitespace } = require('./utils');
 
-const normalizeFolderSegment = (value) => normalizeWhitespace(value);
+const collapseWhitespace = (value) =>
+  String(value || '')
+    .replace(/[\s\u00A0\u1680\u2000-\u200B\u202F\u205F\u3000\uFEFF]+/g, ' ')
+    .trim();
 
-const joinFolderPath = (parts) => {
-  const segments = parts.filter(Boolean);
-  if (segments.length <= 1) {
-    return segments[0] || '';
-  }
-  return normalizeFolderPath(segments.join('/'));
-};
+const joinFolderPath = (parts) => parts.filter(Boolean).join('/');
 
 const parseOpml = (xml) => {
   const dom = new JSDOM(xml, { contentType: 'text/xml' });
@@ -30,12 +26,12 @@ const parseOpml = (xml) => {
   const walk = (node, folderParts) => {
     const xmlUrl = node.getAttribute('xmlUrl') || node.getAttribute('xmlurl') || '';
     const text = node.getAttribute('text') || node.getAttribute('title') || '';
-    const nextParts = xmlUrl ? folderParts : [...folderParts, normalizeFolderSegment(text)];
+    const nextParts = xmlUrl ? folderParts : [...folderParts, collapseWhitespace(text)];
 
     if (xmlUrl) {
       entries.push({
         sourceUrl: xmlUrl.trim(),
-        title: normalizeFolderSegment(text),
+        title: collapseWhitespace(text),
         folder: joinFolderPath(folderParts),
       });
     }

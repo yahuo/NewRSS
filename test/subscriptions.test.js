@@ -333,6 +333,11 @@ test('OPML export and import round-trip special characters, Chinese, slash folde
       title: 'AI Weekly',
       folder: 'AI / ML & "Research"',
     },
+    {
+      url: 'https://example.com/cjk.xml',
+      title: '每日新闻：早报',
+      folder: '科技（中文）',
+    },
   ];
 
   const added = await fetch(`${baseUrl}/api/subscriptions`, {
