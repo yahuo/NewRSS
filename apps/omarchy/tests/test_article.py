@@ -66,5 +66,40 @@ class SanitizerTests(unittest.TestCase):
         self.assertEqual(article.blocks("   \n ", BASE), [])
 
 
+class PlainTextTests(unittest.TestCase):
+    def test_paragraphs_links_chinese_and_images(self):
+        markup = (
+            '<p>第一段 <a href="https://e.example">示例链接</a> &amp; <b>粗体</b></p>'
+            '<img src="https://e.example/a.png">'
+            '<p>第二段<br>换行继续</p>'
+        )
+        self.assertEqual(article.plain_text(markup), "第一段 示例链接 & 粗体\n\n第二段\n换行继续")
+
+    def test_lists_and_code_blocks(self):
+        markup = (
+            '<p>前文</p>'
+            '<ul><li>第一项</li><li>第二项</li></ul>'
+            '<pre><code>def greet(name):\n    return name &lt; "z"\n</code></pre>'
+            '<p>后文</p>'
+        )
+        self.assertEqual(
+            article.plain_text(markup),
+            '前文\n\n第一项\n第二项\n\ndef greet(name):\n    return name < "z"\n\n后文',
+        )
+
+    def test_tables_and_skipped_tags(self):
+        markup = (
+            '<style>p{}</style><script>alert(1)</script>'
+            '<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>'
+        )
+        self.assertEqual(article.plain_text(markup), "A\tB\n1\t2")
+
+    def test_image_only_and_empty(self):
+        self.assertEqual(article.plain_text(""), "")
+        self.assertEqual(article.plain_text("  \n &nbsp; "), "")
+        self.assertEqual(article.plain_text('<img src="https://e.example/a.png">'), "")
+        self.assertEqual(article.plain_text('<p>a<img src="https://t.example/p.gif" width="1" height="1">b</p>'), "ab")
+
+
 if __name__ == "__main__":
     unittest.main()

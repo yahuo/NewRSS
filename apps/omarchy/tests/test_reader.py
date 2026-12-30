@@ -217,6 +217,7 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(self.entries("folder", value="TECH"), self.entries("feed", value=self.feed))
         article = self.ask("article", entry=first["id"])["article"]
         self.assertEqual(article["url"], "https://example.com/1")
+        self.assertEqual(article["text"], "Hello link")
         self.assertEqual(
             article["blocks"],
             [
