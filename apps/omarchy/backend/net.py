@@ -127,7 +127,7 @@ def call(method, url, payload=None, token=None, timeout=TIMEOUT, expected_status
             if server_error:
                 try:
                     detail = json.loads(error.read(LIMIT))
-                except (OSError, ValueError):
+                except (OSError, ValueError, http.client.HTTPException):
                     detail = None
                 if isinstance(detail, dict) and isinstance(detail.get("error"), str) and detail["error"].strip():
                     message = detail["error"].strip()

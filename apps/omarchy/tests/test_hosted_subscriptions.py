@@ -116,6 +116,15 @@ class HostedServer:
                     self.wfile.flush()
                     self.close_connection = True
                     return True
+                if mode == "incomplete_502":
+                    self.send_response(502)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    self.wfile.write(b"10\r\n{\"ok\":false")
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return True
                 return False
 
             def do_GET(self):
@@ -796,6 +805,122 @@ class HostedSubscriptionsTests(unittest.TestCase):
         self.assertTrue(any(m.get("event") == "notice" for m in self.messages))
         entries = self.ask("entries", scope={"kind": "feed", "value": fid_a})["entries"]
         self.assertIn("Article After Truncated Sync", {e["title"] for e in entries})
+
+    def test_incomplete_502_during_refresh_reports_error_and_still_fetches_feeds(self):
+        self.server.subscriptions = [{"url": self.feed_a, "title": "A", "folder": ""}]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+        fid_a = self.ask("state")["feeds"][0]["id"]
+
+        self.server.feeds["/feed-a.xml"] = ("Feed A", "Article After Truncated 502", "guid-a-502")
+        self.server.mode = "incomplete_502"
+        self.messages.clear()
+        self.reader.refresh(wait=True)
+
+        state = self.ask("state")
+        self.assertIn("HTTP 502", state["subscriptions_sync_error"])
+        self.assertTrue(any(m.get("event") == "notice" for m in self.messages))
+        entries = self.ask("entries", scope={"kind": "feed", "value": fid_a})["entries"]
+        self.assertIn("Article After Truncated 502", {e["title"] for e in entries})
+
+    def test_queued_mutation_aborts_when_server_switches(self):
+        server_b = HostedServer()
+        self.addCleanup(server_b.close)
+        server_b.subscriptions = [
+            {"url": self.feed_a, "title": "B-A", "folder": ""},
+            {"url": self.feed_b, "title": "B-B", "folder": ""},
+        ]
+        self.server.subscriptions = [
+            {"url": self.feed_a, "title": "A-A", "folder": ""},
+            {"url": self.feed_b, "title": "A-B", "folder": ""},
+        ]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+        feeds = {f["url"]: f["id"] for f in self.ask("state")["feeds"]}
+        fid_a, fid_b = feeds[self.feed_a], feeds[self.feed_b]
+
+        # Stall a rename PUT on Server A so sub_write_lock is held.
+        self.server.put_started.clear()
+        self.server.put_release = threading.Event()
+        res_rename, res_delete = {}, {}
+        t_rename = threading.Thread(target=lambda: res_rename.setdefault("r", self.ask("rename", feed=fid_a, title="A2")))
+        t_rename.start()
+        self.assertTrue(self.server.put_started.wait(timeout=3))
+
+        # Queue a delete on Server A while sub_write_lock is held.
+        t_delete = threading.Thread(target=lambda: res_delete.setdefault("r", self.ask("delete", feed=fid_b)))
+        t_delete.start()
+        time.sleep(0.1)
+
+        # Switch to Server B (which also has feed_b!) while delete is queued.
+        self.assertTrue(self.ask("subscriptions_url", url=server_b.sub_url)["ok"])
+        self.server.put_release.set()
+        t_rename.join(timeout=3)
+        t_delete.join(timeout=3)
+        self.assertFalse(t_rename.is_alive())
+        self.assertFalse(t_delete.is_alive())
+
+        # Both queued delete and stalled rename must fail; Server B must NOT lose feed_b.
+        self.assertFalse(res_rename["r"]["ok"])
+        self.assertFalse(res_delete["r"]["ok"])
+        self.assertEqual({row["url"] for row in server_b.subscriptions}, {self.feed_a, self.feed_b})
+        self.assertEqual({f["url"] for f in self.ask("state")["feeds"]}, {self.feed_a, self.feed_b})
+
+    def test_resaving_same_url_applies_newer_list_after_older_refresh_get_commits(self):
+        self.server.subscriptions = [{"url": self.feed_a, "title": "A", "folder": ""}]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+
+        # Start an older refresh GET that sees only [A] and stalls before returning.
+        self.server.get_started.clear()
+        old_release = threading.Event()
+        self.server.get_release = old_release
+        t_old = threading.Thread(target=self.reader.sync_subscriptions)
+        t_old.start()
+        self.assertTrue(self.server.get_started.wait(timeout=3))
+
+        # Now another device adds B on the server, and user re-saves the same URL.
+        # Let re-save GET capture [A, B] and stall briefly while old GET commits [A] first!
+        save_release = threading.Event()
+        save_started = threading.Event()
+        orig_call = self.reader._call_subscriptions
+        call_num = [0]
+
+        def tracked_call(method, sub_url, payload=None, query=""):
+            if method == "GET":
+                call_num[0] += 1
+                if call_num[0] == 1:
+                    # This is the re-save GET (old GET is already inside server).
+                    save_started.set()
+                    save_release.wait(timeout=5)
+            return orig_call(method, sub_url, payload, query)
+
+        self.reader._call_subscriptions = tracked_call
+        save_res = {}
+        t_save = threading.Thread(
+            target=lambda: save_res.setdefault("r", self.ask("subscriptions_url", url=self.server.sub_url))
+        )
+        t_save.start()
+        self.assertTrue(save_started.wait(timeout=3))
+
+        # Old GET commits [A] first.
+        old_release.set()
+        t_old.join(timeout=3)
+        self.assertFalse(t_old.is_alive())
+
+        # Now server has [A, B], and re-save GET finishes and commits!
+        self.server.get_release = None
+        self.server.subscriptions = [
+            {"url": self.feed_a, "title": "A", "folder": ""},
+            {"url": self.feed_b, "title": "B", "folder": ""},
+        ]
+        save_release.set()
+        t_save.join(timeout=3)
+        self.assertFalse(t_save.is_alive())
+        self.settle()
+
+        self.assertTrue(save_res["r"]["ok"])
+        self.assertEqual({f["url"] for f in self.ask("state")["feeds"]}, {self.feed_a, self.feed_b})
 
 
 if __name__ == "__main__":
