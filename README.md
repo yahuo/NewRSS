@@ -443,7 +443,7 @@ open apps/apple/NewRSS.xcodeproj   # scheme NewRSS，选 My Mac 或一台 iPhone
 cd apps/apple/Core && swift test
 ```
 
-文章里的链接在内置浏览器里打开。
+文章里的链接在内置浏览器里打开。在设置的「订阅」里填入本服务的在线订阅地址（例如 `http://192.168.1.10:8787/subscriptions.opml`）后，本机订阅列表会与服务端保持一致，应用内的添加、改名、移动、文件夹改名和删除也会同步写回服务端；该项与用于收藏的「NewRSS 服务器」相互独立。
 
 ### Omarchy
 
@@ -906,6 +906,8 @@ sh apps/fonts/fetch.sh apps/apple/NewRSS/Fonts
 open apps/apple/NewRSS.xcodeproj   # scheme NewRSS
 cd apps/apple/Core && swift test
 ```
+
+Links inside articles open in the built-in browser. Entering this service's hosted subscription URL (for example `http://192.168.1.10:8787/subscriptions.opml`) under Settings -> Subscriptions keeps local subscriptions in sync with the server and writes additions, renames, moves, folder renames, and deletions back to it; this setting is separate from the NewRSS server address used for Read Later.
 
 Omarchy (a standalone app for Omarchy 4: a Qt 6 / QML window over a Python backend, with its own dock icon; ImageMagick adds WebP/AVIF pictures). Install `newrss-reader` from the r12a pacman repository; the packages are not signed. Add this to the end of `/etc/pacman.conf`:
 

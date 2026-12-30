@@ -9,6 +9,9 @@ struct SettingsView: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.locale) private var locale
 
+  @State private var subscriptionURL = ""
+  @State private var isSyncingSubscriptions = false
+  @State private var subscriptionError: String?
   @State private var address = ""
   @State private var isWorking = false
   @State private var error: String?
@@ -61,10 +64,45 @@ struct SettingsView: View {
           Text(languageError).foregroundStyle(.red)
         }
       }
-      Section("settings.subscriptions") {
+      Section {
+        #if os(iOS)
+          VStack(alignment: .leading, spacing: 6) {
+            Text("在线订阅地址")
+              .font(.subheadline)
+              .foregroundStyle(.secondary)
+            TextField(
+              "在线订阅地址",
+              text: $subscriptionURL,
+              prompt: Text(verbatim: "http://192.168.1.10:8787/subscriptions.opml"),
+              axis: .vertical
+            )
+            .labelsHidden()
+            .lineLimit(1...3)
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+            .keyboardType(.URL)
+            .onChange(of: subscriptionURL) { _, newValue in
+              let cleaned = newValue
+                .replacingOccurrences(of: "\n", with: "")
+                .replacingOccurrences(of: "\r", with: "")
+              if cleaned != newValue { subscriptionURL = cleaned }
+            }
+          }
+        #else
+          TextField(
+            "在线订阅地址",
+            text: $subscriptionURL,
+            prompt: Text(verbatim: "http://192.168.1.10:8787/subscriptions.opml")
+          )
+          .autocorrectionDisabled()
+        #endif
         Button("导入 OPML…") { importing = true }
         Button("导出 OPML…") { exporting = true }
           .disabled(store.feeds.isEmpty)
+      } header: {
+        Text("settings.subscriptions")
+      } footer: {
+        subscriptionsStatus
       }
       Section {
         TextField("地址", text: $address, prompt: Text("例如 192.168.1.10:8787"))
@@ -154,7 +192,7 @@ struct SettingsView: View {
         } footer: {
           Button("完成", action: finish)
             .keyboardShortcut(.defaultAction)
-            .disabled(isWorking || isTryingAI)
+            .disabled(isWorking || isTryingAI || isSyncingSubscriptions)
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
       #endif
@@ -162,6 +200,7 @@ struct SettingsView: View {
     .formStyle(.grouped)
     .opmlPanels(importing: $importing, exporting: $exporting)
     .onAppear {
+      subscriptionURL = store.subscriptionURL
       address = store.server
       ai = store.ai
       subtitleLanguage = store.subtitleLanguage
@@ -189,10 +228,22 @@ struct SettingsView: View {
       .toolbar {
         ToolbarItem(placement: .confirmationAction) {
           Button("完成", action: finish)
-            .disabled(isWorking || isTryingAI)
+            .disabled(isWorking || isTryingAI || isSyncingSubscriptions)
         }
       }
     #endif
+  }
+
+  @ViewBuilder private var subscriptionsStatus: some View {
+    if let subscriptionError {
+      Text(subscriptionError).foregroundStyle(.red)
+    } else if isSyncingSubscriptions {
+      Text("正在读取在线订阅列表…")
+    } else if let error = store.subscriptionsSyncError {
+      Text(error).foregroundStyle(.red)
+    } else {
+      Text("填写后，本机订阅与该列表保持一致，本机多出的订阅会被删除。")
+    }
   }
 
   @ViewBuilder private var status: some View {
@@ -234,9 +285,25 @@ struct SettingsView: View {
         aiError = store.localizedDescription(for: error)
         return
       }
+      async let subscriptions = saveSubscriptions()
       async let server = saveServer()
       async let model = saveAI()
-      if await (server, model) == (true, true) { dismiss() }
+      if await (subscriptions, server, model) == (true, true, true) { dismiss() }
+    }
+  }
+
+  private func saveSubscriptions() async -> Bool {
+    subscriptionError = nil
+    guard subscriptionURL != store.subscriptionURL else { return true }
+    isSyncingSubscriptions = true
+    defer { isSyncingSubscriptions = false }
+    do {
+      try await store.setSubscriptionURL(subscriptionURL)
+      subscriptionURL = store.subscriptionURL
+      return true
+    } catch {
+      subscriptionError = store.localizedDescription(for: error)
+      return false
     }
   }
 

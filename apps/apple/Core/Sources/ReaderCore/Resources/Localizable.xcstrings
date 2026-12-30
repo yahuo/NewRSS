@@ -49,6 +49,22 @@
         }
       }
     },
+    "只支持 NewRSS 的在线订阅地址（需以 /subscriptions.opml 结尾）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only NewRSS hosted subscription URLs (ending in /subscriptions.opml) are supported"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只支持 NewRSS 的在线订阅地址（需以 /subscriptions.opml 结尾）"
+          }
+        }
+      }
+    },
     "在 NewRSS 上阅读全文" : {
       "localizations" : {
         "en" : {
@@ -205,6 +221,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "读不到 Read Later：%@"
+          }
+        }
+      }
+    },
+    "读不到在线订阅列表：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't load hosted subscriptions: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "读不到在线订阅列表：%@"
           }
         }
       }

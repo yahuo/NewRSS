@@ -119,7 +119,7 @@ import Testing
 
     let relaunched = try ReaderStore(databasePath: path, fetcher: StubProtocol.fetcher())
     #expect(relaunched.icons[id] == store.icons[id])
-    relaunched.delete(try #require(relaunched.feeds.first))
+    await relaunched.delete(try #require(relaunched.feeds.first))
     #expect(relaunched.icons.isEmpty)
   }
 }

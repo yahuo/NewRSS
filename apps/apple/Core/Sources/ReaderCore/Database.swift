@@ -114,6 +114,75 @@ final class Database {
     }
   }
 
+  func fetchStates(feedIDs: [Int64]) throws -> [FeedFetchState] {
+    guard !feedIDs.isEmpty else { return [] }
+    let placeholders = Array(repeating: "?", count: feedIDs.count).joined(separator: ", ")
+    return try query(
+      "SELECT id, url, etag, last_modified FROM feeds WHERE id IN (\(placeholders))",
+      feedIDs.map { $0 as Any? }
+    ) { row in
+      FeedFetchState(id: row.int(0), url: row.string(1) ?? "", etag: row.string(2), lastModified: row.string(3))
+    }
+  }
+
+  func feedExists(id: Int64) throws -> Bool {
+    try !query("SELECT 1 FROM feeds WHERE id = ?", [id]) { _ in 1 }.isEmpty
+  }
+
+  /// Synchronizes local feeds with the hosted subscription list in a single transaction.
+  /// Feeds with matching URLs keep their id, entries, read state, fetch state and icon;
+  /// new feeds store the server's exact URL string without rewriting.
+  func syncHostedSubscriptions(
+    _ items: [HostedSubscription], settingURL: String? = nil
+  ) throws -> (insertedIDs: [Int64], deletedIDs: [Int64]) {
+    let now = Date().timeIntervalSince1970
+    try execute("BEGIN")
+    do {
+      if let settingURL {
+        try run("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ["subscriptions.url", settingURL])
+      }
+      let existingRows = try query("SELECT id, url, title, folder FROM feeds") { row in
+        (id: row.int(0), url: row.string(1) ?? "", title: row.string(2) ?? "", folder: row.string(3) ?? "")
+      }
+      var existingByURL: [String: (id: Int64, title: String, folder: String)] = [:]
+      existingByURL.reserveCapacity(existingRows.count)
+      for row in existingRows {
+        existingByURL[row.url] = (row.id, row.title, row.folder)
+      }
+
+      var targetURLs = Set<String>()
+      targetURLs.reserveCapacity(items.count)
+      var insertedIDs: [Int64] = []
+
+      for item in items {
+        guard targetURLs.insert(item.url).inserted else { continue }
+        let title = item.title.isEmpty ? item.url : item.title
+        if let existing = existingByURL[item.url] {
+          if existing.title != title || existing.folder != item.folder {
+            try run("UPDATE feeds SET title = ?, folder = ? WHERE id = ?", [title, item.folder, existing.id])
+          }
+        } else {
+          try run(
+            "INSERT INTO feeds (url, title, site_url, folder, created_at) VALUES (?, ?, NULL, ?, ?)",
+            [item.url, title, item.folder, now])
+          insertedIDs.append(sqlite3_last_insert_rowid(handle))
+        }
+      }
+
+      var deletedIDs: [Int64] = []
+      for row in existingRows where !targetURLs.contains(row.url) {
+        try run("DELETE FROM feeds WHERE id = ?", [row.id])
+        deletedIDs.append(row.id)
+      }
+
+      try execute("COMMIT")
+      return (insertedIDs, deletedIDs)
+    } catch {
+      try? execute("ROLLBACK")
+      throw error
+    }
+  }
+
   /// Returns nil when the URL is already subscribed.
   func insertFeed(url: String, title: String, siteURL: String?, folder: String) throws -> Int64? {
     try run(

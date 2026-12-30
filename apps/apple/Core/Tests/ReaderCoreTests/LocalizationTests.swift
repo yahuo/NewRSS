@@ -89,7 +89,13 @@ import Testing
     let en = Locale(identifier: "en")
     let cases: [(ReaderError, String, String)] = [
       (.invalidURL, "地址无效", "Invalid URL"),
+      (
+        .unsupportedSubscriptionURL,
+        "只支持 NewRSS 的在线订阅地址（需以 /subscriptions.opml 结尾）",
+        "Only NewRSS hosted subscription URLs (ending in /subscriptions.opml) are supported"
+      ),
       (.http(502), "服务器返回 502", "Server returned 502"),
+      (.server("custom server error"), "custom server error", "custom server error"),
       (.notAFeed, "内容不是 RSS 或 Atom", "Not an RSS or Atom feed"),
       (.noFeedFound, "这个地址上没有找到订阅源", "No feed found at this address"),
       (.alreadySubscribed, "已经订阅过了", "Already subscribed"),

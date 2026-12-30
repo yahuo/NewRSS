@@ -518,6 +518,22 @@
         }
       }
     },
+    "在线订阅地址" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hosted Subscription URL"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在线订阅地址"
+          }
+        }
+      }
+    },
     "地址" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -547,6 +563,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "填好后，看 YouTube 视频时自动翻译字幕。使用 OpenAI 兼容接口。"
+          }
+        }
+      }
+    },
+    "填写后，本机订阅与该列表保持一致，本机多出的订阅会被删除。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When set, local subscriptions match this list and any extra local ones are removed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "填写后，本机订阅与该列表保持一致，本机多出的订阅会被删除。"
           }
         }
       }
@@ -1222,6 +1254,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在读取 Read Later…"
+          }
+        }
+      }
+    },
+    "正在读取在线订阅列表…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading hosted subscriptions…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在读取在线订阅列表…"
           }
         }
       }

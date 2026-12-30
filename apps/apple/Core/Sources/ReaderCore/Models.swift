@@ -67,9 +67,23 @@ public struct ParsedItem: Sendable, Equatable {
   public var publishedAt: Date?
 }
 
+public struct HostedSubscription: Codable, Equatable, Hashable, Sendable {
+  public var url: String
+  public var title: String
+  public var folder: String
+
+  public init(url: String, title: String, folder: String) {
+    self.url = url
+    self.title = title
+    self.folder = folder
+  }
+}
+
 public enum ReaderError: LocalizedError, Equatable {
   case invalidURL
+  case unsupportedSubscriptionURL
   case http(Int)
+  case server(String)
   case notAFeed
   case noFeedFound
   case alreadySubscribed
@@ -85,7 +99,10 @@ public enum ReaderError: LocalizedError, Equatable {
   public func localizedDescription(in locale: Locale) -> String {
     switch self {
     case .invalidURL: CoreStrings.string("地址无效", locale: locale)
+    case .unsupportedSubscriptionURL:
+      CoreStrings.string("只支持 NewRSS 的在线订阅地址（需以 /subscriptions.opml 结尾）", locale: locale)
     case .http(let code): CoreStrings.string("服务器返回 \(code)", locale: locale)
+    case .server(let message): message
     case .notAFeed: CoreStrings.string("内容不是 RSS 或 Atom", locale: locale)
     case .noFeedFound: CoreStrings.string("这个地址上没有找到订阅源", locale: locale)
     case .alreadySubscribed: CoreStrings.string("已经订阅过了", locale: locale)
