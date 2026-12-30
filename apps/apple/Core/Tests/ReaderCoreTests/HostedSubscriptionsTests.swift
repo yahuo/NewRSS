@@ -865,4 +865,101 @@ private final class HostedMockServer: @unchecked Sendable {
     #expect(store.feeds.first?.url == feedB)
     #expect(store.entries.map(\.title) == titlesBefore)
   }
+
+  @Test func queuedDeleteRenameMoveIgnoreReusedSQLiteID() async throws {
+    let server = HostedMockServer(host: "hosted-queued-id-reuse.test")
+    let feedA = "\(server.base)/a.xml"
+    let feedB = "\(server.base)/b.xml"
+    server.setFeed("/a.xml", .init(body: Fixtures.rss))
+    server.setFeed("/b.xml", .init(body: Fixtures.atom))
+    server.setItems([HostedSubscription(url: feedA, title: "A", folder: "")])
+
+    let store = try ReaderStore(
+      databasePath: ":memory:", fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
+    try await store.setSubscriptionURL(server.opmlURL)
+    let staleA = try #require(store.feeds.first)
+
+    // Server deleted A remotely; block the refresh GET while queueing import(B) + delete(staleA).
+    server.setItems([])
+    let getStarted = DispatchSemaphore(value: 0)
+    let allowGetFinish = DispatchSemaphore(value: 0)
+    final class Flag: @unchecked Sendable {
+      private let lock = NSLock()
+      private var taken = false
+      func take() -> Bool {
+        lock.withLock {
+          if !taken {
+            taken = true
+            return true
+          }
+          return false
+        }
+      }
+    }
+    let firstGet = Flag()
+    server.setOverride { req in
+      guard req.url?.path == "/api/subscriptions", req.httpMethod == "GET" else { return nil }
+      if firstGet.take() {
+        getStarted.signal()
+        allowGetFinish.wait()
+        return HostedMockServer.jsonReply(["ok": true, "subscriptions": []])
+      }
+      return nil
+    }
+
+    let refreshTask = Task { await store.refreshAll() }
+    await withCheckedContinuation { continuation in
+      DispatchQueue.global().async {
+        getStarted.wait()
+        continuation.resume()
+      }
+    }
+
+    let opmlB = """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <opml version="2.0"><body>
+        <outline type="rss" text="B" xmlUrl="\(feedB)"/>
+      </body></opml>
+      """
+    let importTask = Task { try await store.importOPML(Data(opmlB.utf8)) }
+    let renameTask = Task { await store.rename(staleA, to: "Wrong Rename") }
+    let moveTask = Task { await store.move(staleA, toFolder: "Wrong Folder") }
+    let deleteTask = Task { await store.delete(staleA) }
+
+    try await Task.sleep(for: .milliseconds(30))
+    allowGetFinish.signal()
+
+    await refreshTask.value
+    #expect(try await importTask.value == 1)
+    await renameTask.value
+    await moveTask.value
+    await deleteTask.value
+
+    // B reused staleA.id, yet staleA's queued rename/move/delete must NOT touch B.
+    let keptB = try #require(store.feeds.first)
+    #expect(keptB.id == staleA.id)
+    #expect(keptB.url == feedB)
+    #expect(keptB.title == "B")
+    #expect(keptB.folder == "")
+    #expect(server.currentItems() == [HostedSubscription(url: feedB, title: "B", folder: "")])
+  }
+
+  @Test func opmlRoundTripWithNonASCIIURLDoesNotDuplicate() async throws {
+    let server = HostedMockServer(host: "hosted-unicode-opml.test")
+    let unicodeURL = "https://example.com/新闻.xml"
+    server.setItems([HostedSubscription(url: unicodeURL, title: "中文源", folder: "资讯/国内")])
+
+    let store = try ReaderStore(
+      databasePath: ":memory:", fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
+    try await store.setSubscriptionURL(server.opmlURL)
+    #expect(store.feeds.map(\.url) == [unicodeURL])
+
+    let exported = store.exportOPML()
+    let added = try await store.importOPML(exported)
+    #expect(added == 0)
+    #expect(store.feeds.count == 1)
+    #expect(store.feeds.first?.url == unicodeURL)
+    #expect(server.currentItems().count == 1)
+    #expect(server.currentItems().first?.url == unicodeURL)
+  }
 }
