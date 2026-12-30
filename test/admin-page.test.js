@@ -202,26 +202,20 @@ test('admin page accepts a display title and renders an in-progress refresh stat
   assert.equal(Object.hasOwn(JSON.parse(request.options.body), 'title'), false);
 });
 
-test('admin page exposes Codex status and an immediate quota probe button', () => {
+test('admin page omits the Codex quota guard card and makes no /api/codex requests', async () => {
+  const requests = [];
   const html = renderAdminPage({
     feeds: [],
     folders: [],
     baseUrl: 'http://localhost:8787',
     readLaterFeedName: 'read-later',
   });
-  assert.match(html, /立即检测 Codex 额度/);
-  assert.match(html, /\/api\/codex\/status/);
-  assert.match(html, /\/api\/codex\/probe/);
-  assert.match(html, /input\/output\/total/);
-});
+  assert.doesNotMatch(html, /Codex 额度保护|立即检测 Codex 额度|codex-status|codex-probe|\/api\/codex\//);
 
-test('admin page exposes live status regions and catches the initial Codex request failure', async () => {
   const dom = createAdminDom({
     feeds: [],
     fetch: async (url) => {
-      if (url === '/api/codex/status') {
-        throw new Error('codex offline');
-      }
+      requests.push(String(url));
       if (String(url).startsWith('/api/read-later/items?')) {
         return jsonResponse({ items: [], total: 0, limit: 20, offset: 0 });
       }
@@ -229,13 +223,23 @@ test('admin page exposes live status regions and catches the initial Codex reque
     },
   });
 
-  for (const id of ['codex-status', 'status', 'read-later-status', 'opml-status', 'subscriptions-status']) {
+  await waitFor(() => requests.some((url) => url.startsWith('/api/read-later/items?')));
+  assert.equal(dom.window.document.getElementById('codex-status'), null);
+  assert.equal(dom.window.document.getElementById('codex-probe'), null);
+  assert.equal(requests.some((url) => url.includes('/api/codex/')), false);
+});
+
+test('admin page exposes live status regions', () => {
+  const dom = createAdminDom({
+    feeds: [],
+    fetch: adminPageBootstrapFetch,
+  });
+
+  for (const id of ['status', 'read-later-status', 'opml-status', 'subscriptions-status']) {
     const element = dom.window.document.getElementById(id);
     assert.equal(element.getAttribute('role'), 'status');
     assert.equal(element.getAttribute('aria-live'), 'polite');
   }
-  await waitFor(() => dom.window.document.getElementById('codex-status').textContent === 'codex offline');
-  assert.equal(dom.window.document.getElementById('codex-probe').disabled, true);
 });
 
 test('Read Later form submits one async job and prevents duplicate submissions', async () => {
@@ -249,9 +253,6 @@ test('Read Later form submits one async job and prevents duplicate submissions',
     feeds: [feed],
     fetch: async (url, options = {}) => {
       requests.push({ url: String(url), options });
-      if (url === '/api/codex/status') {
-        return jsonResponse({ ok: false, error: 'inactive' }, 404);
-      }
       if (url === '/api/read-later/jobs') {
         return submissionResponse;
       }
@@ -296,9 +297,6 @@ test('Read Later list uses server pagination and normalizes search queries with 
   const dom = createAdminDom({
     feeds: [feed],
     fetch: async (url) => {
-      if (url === '/api/codex/status') {
-        return jsonResponse({ ok: false, error: 'inactive' }, 404);
-      }
       if (String(url).startsWith('/api/read-later/items?')) {
         const parsed = new URL(String(url), 'http://localhost:8787');
         itemRequests.push(parsed);
@@ -334,9 +332,6 @@ test('Read Later deletion errors stay in the Read Later status region', async ()
     feeds: [feed],
     confirm: () => true,
     fetch: async (url, options = {}) => {
-      if (url === '/api/codex/status') {
-        return jsonResponse({ ok: false, error: 'inactive' }, 404);
-      }
       if (String(url).startsWith('/api/read-later/items?')) {
         return jsonResponse({ items: [readLaterItem(1)], total: 1, limit: 20, offset: 0 });
       }
@@ -360,9 +355,6 @@ test('reloading feeds keeps the OPML folder selector in sync', async () => {
     feeds: [initialFeed],
     folders: ['A'],
     fetch: async (url, options = {}) => {
-      if (url === '/api/codex/status') {
-        return jsonResponse({ ok: false, error: 'inactive' }, 404);
-      }
       if (url === '/api/feeds' && options.method === 'POST') {
         return jsonResponse({ ok: true }, 201);
       }
@@ -499,9 +491,6 @@ test('admin feed reload preserves search and manual folder state', async () => {
   const dom = createAdminDom({
     feeds,
     fetch: async (url, options = {}) => {
-      if (url === '/api/codex/status') {
-        return jsonResponse({ ok: false, error: 'inactive' }, 404);
-      }
       if (String(url).startsWith('/api/read-later/items?')) {
         return jsonResponse({ items: [], total: 0, limit: 20, offset: 0 });
       }
@@ -539,9 +528,6 @@ test('OPML import rejects files over 2 MiB before reading or uploading', async (
     feeds: [],
     fetch: async (url) => {
       requests.push(String(url));
-      if (url === '/api/codex/status') {
-        return jsonResponse({ ok: false, error: 'inactive' }, 404);
-      }
       if (String(url).startsWith('/api/read-later/items?')) {
         return jsonResponse({ items: [], total: 0, limit: 20, offset: 0 });
       }
@@ -561,9 +547,6 @@ test('OPML import reports a readable error for a non-JSON server response', asyn
   const dom = createAdminDom({
     feeds: [],
     fetch: async (url) => {
-      if (url === '/api/codex/status') {
-        return jsonResponse({ ok: false, error: 'inactive' }, 404);
-      }
       if (String(url).startsWith('/api/read-later/items?')) {
         return jsonResponse({ items: [], total: 0, limit: 20, offset: 0 });
       }
@@ -596,9 +579,6 @@ test('admin page renders hosted subscriptions section and imports OPML into it',
     ],
     fetch: async (url, options = {}) => {
       requests.push({ url: String(url), options });
-      if (url === '/api/codex/status') {
-        return jsonResponse({ ok: false, error: 'inactive' }, 404);
-      }
       if (String(url).startsWith('/api/read-later/items?')) {
         return jsonResponse({ items: [], total: 0, limit: 20, offset: 0 });
       }
@@ -659,9 +639,6 @@ test('hosted subscriptions list shows empty hint and updates immediately after f
     feeds: [],
     subscriptions: [],
     fetch: async (url) => {
-      if (url === '/api/codex/status') {
-        return jsonResponse({ ok: false, error: 'inactive' }, 404);
-      }
       if (String(url).startsWith('/api/read-later/items?')) {
         return jsonResponse({ items: [], total: 0, limit: 20, offset: 0 });
       }
@@ -847,9 +824,6 @@ test('hosted subscriptions OPML import rejects files over 2 MiB before uploading
     feeds: [],
     fetch: async (url) => {
       requests.push(String(url));
-      if (url === '/api/codex/status') {
-        return jsonResponse({ ok: false, error: 'inactive' }, 404);
-      }
       if (String(url).startsWith('/api/read-later/items?')) {
         return jsonResponse({ items: [], total: 0, limit: 20, offset: 0 });
       }
@@ -892,9 +866,6 @@ function jsonResponse(data, status = 200) {
 }
 
 async function adminPageBootstrapFetch(url) {
-  if (url === '/api/codex/status') {
-    return jsonResponse({ ok: false, error: 'inactive' }, 404);
-  }
   if (String(url).startsWith('/api/read-later/items?')) {
     return jsonResponse({ items: [], total: 0, limit: 20, offset: 0 });
   }

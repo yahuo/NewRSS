@@ -7,21 +7,10 @@ const { scheduleRefreshes } = require('../src/refresh-scheduler');
 test('scheduler uses the non-overlapping refresh entry point', async () => {
   const callbacks = [];
   let refreshCalls = 0;
-  let probeCalls = 0;
   const feedService = {
     async tryRefreshAllFeeds() {
       refreshCalls += 1;
       return { skipped: true, reason: 'refresh already running: feed:test' };
-    },
-    isCodexProvider() {
-      return true;
-    },
-    getCodexStatus() {
-      throw new Error('scheduler must not read the usage summary');
-    },
-    async probeCodex() {
-      probeCalls += 1;
-      return { probed: false, ok: false };
     },
   };
 
@@ -35,14 +24,11 @@ test('scheduler uses the non-overlapping refresh entry point', async () => {
     },
   });
 
+  assert.equal(callbacks.length, 1);
   const refreshTimer = callbacks.find(({ delay }) => delay === 30 * 60 * 1000);
   assert.ok(refreshTimer);
   await refreshTimer.callback();
-  const probeTimer = callbacks.find(({ delay }) => delay === 60 * 1000);
-  assert.ok(probeTimer);
-  await probeTimer.callback();
   assert.equal(refreshCalls, 1);
-  assert.equal(probeCalls, 2);
 });
 
 test('MAX_ITEMS_PER_REFRESH defaults to 10', () => {
@@ -53,42 +39,14 @@ test('MAX_ITEMS_PER_REFRESH defaults to 10', () => {
   assert.equal(value, '10');
 });
 
-test('scheduler probes Codex when only Read Later uses that provider', async () => {
-  const callbacks = [];
-  let readLaterProbes = 0;
-  scheduleRefreshes({
-    feedService: {
-      isCodexProvider: () => false,
-      tryRefreshAllFeeds: async () => [],
-    },
-    readLaterService: {
-      isCodexProvider: () => true,
-      async probeCodex() {
-        readLaterProbes += 1;
-      },
-    },
-    parser: {},
-    config: { refreshOnBoot: false, refreshIntervalMinutes: 0 },
-    setIntervalFn(callback, delay) {
-      callbacks.push({ callback, delay });
-      return callbacks.length;
-    },
-  });
-
-  await callbacks.find(({ delay }) => delay === 60_000).callback();
-  assert.equal(readLaterProbes, 2);
-});
-
 test('successful scheduled feed refresh also retries due read-later translations', async () => {
   const callbacks = [];
   let retries = 0;
   scheduleRefreshes({
     feedService: {
-      isCodexProvider: () => false,
       tryRefreshAllFeeds: async () => [],
     },
     readLaterService: {
-      isCodexProvider: () => false,
       async retryDueTranslations() {
         retries += 1;
       },
@@ -111,7 +69,6 @@ test('scheduler shutdown clears timers and waits for active background work', as
   let finishRefresh;
   const scheduler = scheduleRefreshes({
     feedService: {
-      isCodexProvider: () => false,
       tryRefreshAllFeeds() {
         return new Promise((resolve) => {
           finishRefresh = resolve;

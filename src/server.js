@@ -405,29 +405,6 @@ app.post('/api/feeds/:name/refresh', async (request, response) => {
   }
 });
 
-app.get('/api/codex/status', (request, response) => {
-  const status = activeCodexService()?.getCodexStatus();
-  if (!status) {
-    response.status(404).json({ ok: false, error: 'Codex OAuth is not the active translation provider' });
-    return;
-  }
-  response.json({ ok: true, ...status });
-});
-
-app.post('/api/codex/probe', async (request, response) => {
-  try {
-    const service = activeCodexService();
-    if (!service) {
-      response.status(404).json({ ok: false, error: 'Codex OAuth is not an active translation provider' });
-      return;
-    }
-    const result = await service.probeCodex({ force: true });
-    response.status(result.ok === false ? 503 : 200).json({ ok: result.ok !== false, result });
-  } catch (error) {
-    response.status(httpStatusForError(error)).json({ ok: false, error: publicApiError(error) });
-  }
-});
-
 app.get('/admin', (request, response) => {
   const feeds = listAdminFeeds(request);
   const subscriptions = db.listSubscriptions();
@@ -1079,12 +1056,6 @@ function etagMatches(headerValue, etag) {
 function buildAutomaticIdempotencyKey(payload) {
   const bucket = Math.floor(Date.now() / (5 * 60 * 1000));
   return `auto:${hashText(`${JSON.stringify(payload)}:${bucket}`)}`;
-}
-
-function activeCodexService() {
-  if (feedService.isCodexProvider()) return feedService;
-  if (readLaterService.isCodexProvider()) return readLaterService;
-  return null;
 }
 
 function validationError(message) {

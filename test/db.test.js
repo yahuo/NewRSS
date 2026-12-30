@@ -271,14 +271,6 @@ test('database restart recovers interrupted feeds and jobs without deleting dura
   insertFeed(db, 'feed', { translateEnabled: true });
   db.setFeedRefreshResult('feed', '2026-07-23T01:00:00.000Z', 'refreshing', '');
   insertEntry(db, { feedName: 'feed', guid: 'entry' });
-  db.recordTranslationUsage({
-    provider: 'test',
-    model: 'test-model',
-    requestKind: 'translation',
-    status: 'ok',
-    usage: { totalTokens: 3 },
-    createdAt: '2026-07-23T01:00:00.000Z',
-  });
   db.createReadLaterJob({
     id: 'running-job',
     idempotencyKey: 'running-key',
@@ -302,7 +294,71 @@ test('database restart recovers interrupted feeds and jobs without deleting dura
   assert.equal(recovered.completed_at, null);
   assert.equal(db.getReadLaterJobById('queued-job').status, 'queued');
   assert.equal(db.listEntriesByFeed('feed', 10).length, 1);
-  assert.equal(db.getTranslationUsageSummary('test').totals.request_count, 1);
+});
+
+test('fresh databases omit legacy Codex guard tables while legacy databases open untouched', (t) => {
+  const fixture = createFixture(t);
+  let db = fixture.db;
+  const legacyTables = ['translation_circuits', 'translation_usage', 'translation_usage_totals'];
+  for (const table of legacyTables) {
+    assert.equal(
+      db.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`).get(table),
+      undefined
+    );
+  }
+
+  db.db.exec(`
+    CREATE TABLE translation_circuits (
+      provider TEXT PRIMARY KEY,
+      state TEXT NOT NULL,
+      failure_count INTEGER NOT NULL DEFAULT 0,
+      opened_at TEXT,
+      next_probe_at TEXT,
+      last_probe_at TEXT,
+      last_error TEXT,
+      probe_in_progress INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE translation_usage (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      provider TEXT NOT NULL,
+      model TEXT NOT NULL,
+      request_kind TEXT NOT NULL,
+      status TEXT NOT NULL,
+      input_tokens INTEGER,
+      output_tokens INTEGER,
+      total_tokens INTEGER,
+      error TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE translation_usage_totals (
+      provider TEXT PRIMARY KEY,
+      request_count INTEGER NOT NULL DEFAULT 0,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      total_tokens INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO translation_circuits (provider, state, failure_count, opened_at, next_probe_at, last_error, probe_in_progress, updated_at)
+    VALUES ('codex-oauth', 'open', 3, '2026-07-23T01:00:00.000Z', '2099-01-01T00:00:00.000Z', 'The usage limit has been reached', 1, '2026-07-23T01:00:00.000Z');
+    INSERT INTO translation_usage (provider, model, request_kind, status, input_tokens, output_tokens, total_tokens, created_at)
+    VALUES ('codex-oauth', 'openai-codex/gpt-5.5', 'translation', 'ok', 10, 5, 15, '2026-07-23T01:00:00.000Z');
+    INSERT INTO translation_usage_totals (provider, request_count, input_tokens, output_tokens, total_tokens, updated_at)
+    VALUES ('codex-oauth', 1, 10, 5, 15, '2026-07-23T01:00:00.000Z');
+  `);
+
+  db = fixture.reopen();
+  for (const table of legacyTables) {
+    assert.equal(
+      db.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`).get(table)?.name,
+      table
+    );
+  }
+  const circuitRow = db.db.prepare(`SELECT state, probe_in_progress FROM translation_circuits WHERE provider = 'codex-oauth'`).get();
+  assert.equal(circuitRow.state, 'open');
+  assert.equal(circuitRow.probe_in_progress, 1);
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS count FROM translation_usage`).get().count, 1);
+  assert.equal(db.db.prepare(`SELECT request_count FROM translation_usage_totals WHERE provider = 'codex-oauth'`).get().request_count, 1);
 });
 
 test('read-later jobs are idempotent and support whitelisted lifecycle updates', (t) => {

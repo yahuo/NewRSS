@@ -29,7 +29,6 @@ class ReadLaterService {
       feedService?.translationRequestPool ||
       new TranslationRequestPool(config.translationRequestConcurrency);
     this.translationService = new TranslationService(buildReadLaterTranslationConfig(config), {
-      db,
       requestPool: this.translationRequestPool,
     });
     this.activeSaves = new Map();
@@ -469,18 +468,6 @@ class ReadLaterService {
       id: normalizedId,
       sourceGuid: existing.source_guid,
     };
-  }
-
-  getCodexStatus() {
-    return this.translationService.getCodexStatus();
-  }
-
-  isCodexProvider() {
-    return this.translationService.isCodexProvider();
-  }
-
-  probeCodex(options) {
-    return this.translationService.probeCodex(options);
   }
 
   normalizeMode(mode) {
