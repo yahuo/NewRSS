@@ -123,6 +123,12 @@ struct SettingsView: View {
       ai = store.ai
       bilingual = store.bilingual
     }
+    .onChange(of: ai.baseURL) {
+      // The saved key and model belong to the saved address: no other may get the key.
+      guard ai.baseURL != store.ai.baseURL else { return }
+      if ai.apiKey == store.ai.apiKey { ai.apiKey = "" }
+      if ai.name == store.ai.name { ai.name = "" }
+    }
     .task(id: editing == nil ? [ai.baseURL, ai.apiKey] : nil) {
       // Not while typing: the key must not go to half an address. The list is a convenience: without
       // one the name is typed.
