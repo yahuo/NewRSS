@@ -57,7 +57,8 @@ const extractEmbeddedContent = (item, strategy) => {
   const embedded = prepareEmbeddedHtml(rawEmbedded, strategy);
   const text = stripHtml(embedded);
   const textLength = text.length;
-  const minTextLength = strategy?.minEmbeddedContentLength ?? MIN_CONTENT_TEXT_LENGTH;
+  const hasCustomMinLength = strategy?.minEmbeddedContentLength != null;
+  const minTextLength = hasCustomMinLength ? strategy.minEmbeddedContentLength : MIN_CONTENT_TEXT_LENGTH;
   const truncated = looksLikeTruncatedContent(embedded, text);
   const strategyAcceptsTruncatedContent = Boolean(
     truncated && strategy?.acceptTruncatedEmbeddedContent?.(text)
@@ -65,14 +66,24 @@ const extractEmbeddedContent = (item, strategy) => {
 
   if (textLength >= minTextLength && (!truncated || strategyAcceptsTruncatedContent)) {
     const html = sanitizeHtml(embedded, { baseUrl: item.link || '' });
-    const sanitizedTextLength = stripHtml(html).length;
-    if (sanitizedTextLength >= minTextLength) {
+    if (hasCustomMinLength) {
+      const sanitizedTextLength = stripHtml(html).length;
+      if (sanitizedTextLength < minTextLength) {
+        return null;
+      }
+
       return {
         html,
         textLength: sanitizedTextLength,
         source: 'rss',
       };
     }
+
+    return {
+      html,
+      textLength,
+      source: 'rss',
+    };
   }
 
   return null;
