@@ -1354,6 +1354,12 @@ Window {
                 font.pixelSize: Sizes.subtitle
                 KeyNavigation.tab: aiKey
                 KeyNavigation.down: aiKey
+                // The saved key and model belong to the saved address: no other may get the key.
+                onTextEdited: {
+                  if (text === root.ai.base_url) return
+                  if (aiKey.text === root.ai.api_key) aiKey.text = ""
+                  if (aiModel.text === root.ai.model) aiModel.text = ""
+                }
                 onAccepted: root.saveAI()
               }
 
