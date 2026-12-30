@@ -626,7 +626,7 @@ public final class ReaderStore {
     do {
       try await runSerializedMutation {
         guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return }
-        guard let current = self.feeds.first(where: { $0.id == feed.id }) else { return }
+        guard let current = self.feeds.first(where: { $0.id == feed.id && $0.url == feed.url }) else { return }
         let base = HostedSubscriptions.apiBase(for: self.subscriptionURL)
         let updated = try await self.fetcher.updateHostedSubscriptions(
           [HostedSubscription(url: current.url, title: title, folder: current.folder)], base: base)
@@ -653,7 +653,7 @@ public final class ReaderStore {
     do {
       try await runSerializedMutation {
         guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return }
-        guard let current = self.feeds.first(where: { $0.id == feed.id }) else { return }
+        guard let current = self.feeds.first(where: { $0.id == feed.id && $0.url == feed.url }) else { return }
         let base = HostedSubscriptions.apiBase(for: self.subscriptionURL)
         let updated = try await self.fetcher.updateHostedSubscriptions(
           [HostedSubscription(url: current.url, title: current.title, folder: folder)], base: base)
@@ -715,7 +715,7 @@ public final class ReaderStore {
     do {
       try await runSerializedMutation {
         guard self.subscriptionEpoch == startEpoch, !self.subscriptionURL.isEmpty else { return }
-        guard let current = self.feeds.first(where: { $0.id == feed.id }) else { return }
+        guard let current = self.feeds.first(where: { $0.id == feed.id && $0.url == feed.url }) else { return }
         let base = HostedSubscriptions.apiBase(for: self.subscriptionURL)
         let updated = try await self.fetcher.deleteHostedSubscription(url: current.url, base: base)
         guard self.subscriptionEpoch == startEpoch else { return }
@@ -752,9 +752,17 @@ public final class ReaderStore {
 
   private static func hostedItems(from list: [OPMLFeed], defaultFolder: String) -> [HostedSubscription] {
     list.compactMap { feed in
-      guard let url = try? FeedFetcher.normalize(feed.url) else { return nil }
+      let raw = feed.url.trimmingCharacters(in: .whitespacesAndNewlines)
+      let urlString: String
+      if raw.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F }), FeedFetcher.isWeb(raw) {
+        urlString = raw
+      } else if let normalized = try? FeedFetcher.normalize(raw) {
+        urlString = normalized.absoluteString
+      } else {
+        return nil
+      }
       let folder = (feed.folder.isEmpty ? defaultFolder : feed.folder).trimmingCharacters(in: .whitespacesAndNewlines)
-      return HostedSubscription(url: url.absoluteString, title: feed.title, folder: folder)
+      return HostedSubscription(url: urlString, title: feed.title, folder: folder)
     }
   }
 
