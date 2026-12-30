@@ -706,6 +706,7 @@ test('hosted subscriptions group by verbatim folder, sort like source list, and 
       { url: 'https://example.com/ai-slash.xml', title: 'AI Slash', folder: 'AI/ML' },
       { url: 'https://example.com/uncat-1.xml', title: 'Uncat One', folder: '' },
       { url: 'https://example.com/ai-spaced.xml', title: 'AI Spaced', folder: 'AI / ML' },
+      { url: 'https://example.com/ai-double-spaced.xml', title: 'AI Double Spaced', folder: 'AI  /  ML' },
       { url: 'https://example.com/tech-2.xml', title: '', folder: 'Tech' },
       { url: 'https://example.com/uncat-2.xml', title: 'Uncat Two', folder: '' },
     ],
@@ -723,16 +724,21 @@ test('hosted subscriptions group by verbatim folder, sort like source list, and 
     })),
     [
       { name: '未分类', count: '2 条', open: false },
+      { name: 'AI  /  ML', count: '1 条', open: false },
       { name: 'AI / ML', count: '1 条', open: false },
       { name: 'AI/ML', count: '1 条', open: false },
       { name: 'Tech', count: '2 条', open: false },
     ]
   );
+  assert.equal(
+    dom.window.getComputedStyle(folders[1].querySelector('.folder-name')).whiteSpace,
+    'pre'
+  );
 
-  const techTitles = Array.from(folders[3].querySelectorAll('.feed-item strong')).map((el) => el.textContent);
+  const techTitles = Array.from(folders[4].querySelectorAll('.feed-item strong')).map((el) => el.textContent);
   assert.deepEqual(techTitles, ['Tech First', 'https://example.com/tech-2.xml']);
 
-  const firstLink = folders[3].querySelector('.feed-item .meta a');
+  const firstLink = folders[4].querySelector('.feed-item .meta a');
   assert.equal(firstLink.getAttribute('href'), 'https://example.com/tech-1.xml');
   assert.equal(firstLink.getAttribute('target'), '_blank');
   assert.equal(firstLink.getAttribute('rel'), 'noreferrer');
