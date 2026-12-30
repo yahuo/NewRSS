@@ -348,6 +348,9 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
       .subscriptions-list-root {
         margin-top: 16px;
       }
+      .subscriptions-list-root .folder-name {
+        white-space: pre;
+      }
       .read-later-panel {
         margin-top: 16px;
         padding-top: 14px;
