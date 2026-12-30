@@ -59,6 +59,7 @@ app.get('/', (request, response) => {
       readLaterItems: '/api/read-later/items',
       opml: '/opml.xml',
       subscriptions: '/api/subscriptions',
+      subscriptionsFolders: '/api/subscriptions/folders',
       subscriptionsImport: '/api/subscriptions/import',
       subscriptionsOpml: '/subscriptions.opml',
       admin: '/admin',
@@ -278,9 +279,11 @@ app.post('/api/opml/import', (request, response) => {
 });
 
 app.get('/api/subscriptions', (request, response) => {
+  const subscriptions = db.listSubscriptions();
   response.json({
     ok: true,
-    subscriptions: db.listSubscriptions(),
+    subscriptions,
+    folders: db.listSubscriptionFolders(subscriptions),
   });
 });
 
@@ -292,6 +295,7 @@ app.post('/api/subscriptions', (request, response) => {
       ok: true,
       added: result.added,
       subscriptions: result.subscriptions,
+      folders: result.folders,
     });
   } catch (error) {
     response.status(httpStatusForError(error)).json({
@@ -308,6 +312,24 @@ app.put('/api/subscriptions', (request, response) => {
     response.json({
       ok: true,
       updated: result.updated,
+      subscriptions: result.subscriptions,
+      folders: result.folders,
+    });
+  } catch (error) {
+    response.status(httpStatusForError(error)).json({
+      ok: false,
+      error: publicApiError(error),
+    });
+  }
+});
+
+app.put('/api/subscriptions/folders', (request, response) => {
+  try {
+    const folders = normalizeSubscriptionFoldersList(request.body?.folders);
+    const result = db.setSubscriptionFolderOrder(folders);
+    response.json({
+      ok: true,
+      folders: result.folders,
       subscriptions: result.subscriptions,
     });
   } catch (error) {
@@ -326,6 +348,7 @@ app.delete('/api/subscriptions', (request, response) => {
       ok: true,
       deleted: result.deleted,
       subscriptions: result.subscriptions,
+      folders: result.folders,
     });
   } catch (error) {
     response.status(httpStatusForError(error)).json({
@@ -355,6 +378,7 @@ app.post('/api/subscriptions/import', (request, response) => {
       added: result.added,
       total: items.length,
       subscriptions: result.subscriptions,
+      folders: result.folders,
     });
   } catch (error) {
     response.status(httpStatusForError(error)).json({
@@ -408,6 +432,7 @@ app.post('/api/feeds/:name/refresh', async (request, response) => {
 app.get('/admin', (request, response) => {
   const feeds = listAdminFeeds(request);
   const subscriptions = db.listSubscriptions();
+  const subscriptionFolders = db.listSubscriptionFolders(subscriptions);
   response
     .set('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
     .type('text/html; charset=utf-8').send(
@@ -417,6 +442,7 @@ app.get('/admin', (request, response) => {
       baseUrl: feedService.baseUrl(request),
       readLaterFeedName: config.readLaterFeedName,
       subscriptions,
+      subscriptionFolders,
     })
   );
 });
@@ -428,9 +454,11 @@ app.get('/opml.xml', (request, response) => {
 });
 
 app.get('/subscriptions.opml', (request, response) => {
+  const subscriptions = db.listSubscriptions();
+  const folders = db.listSubscriptionFolders(subscriptions);
   response
     .type('text/x-opml; charset=utf-8')
-    .send(renderSubscriptionsOpml(db.listSubscriptions()));
+    .send(renderSubscriptionsOpml(subscriptions, folders));
 });
 
 app.get('/feeds/:name.xml', (request, response) => {
@@ -1001,6 +1029,31 @@ function normalizeSubscriptionsList(items) {
     throw validationError(`subscriptions contains too many items (maximum ${MAX_SUBSCRIPTIONS_PER_REQUEST})`);
   }
   return items.map((item) => normalizeSubscriptionItem(item));
+}
+
+function normalizeSubscriptionFoldersList(folders) {
+  if (!Array.isArray(folders)) {
+    throw validationError('folders must be an array');
+  }
+  if (folders.length > MAX_SUBSCRIPTIONS_PER_REQUEST) {
+    throw validationError(`folders contains too many items (maximum ${MAX_SUBSCRIPTIONS_PER_REQUEST})`);
+  }
+  const seen = new Set();
+  const normalized = [];
+  for (const item of folders) {
+    if (typeof item !== 'string') {
+      throw validationError('each folder must be a string');
+    }
+    const name = item.trim();
+    if (!name) {
+      throw validationError('folder name must not be empty');
+    }
+    if (!seen.has(name)) {
+      seen.add(name);
+      normalized.push(name);
+    }
+  }
+  return normalized;
 }
 
 function normalizeHttpUrl(value, label) {

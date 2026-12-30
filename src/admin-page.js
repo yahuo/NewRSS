@@ -1,4 +1,4 @@
-function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subscriptions = [] }) {
+function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subscriptions = [], subscriptionFolders = [] }) {
   return `<!doctype html>
 <html lang="zh-CN">
   <head>
@@ -703,6 +703,7 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
     <script>
       const initialFeeds = ${safeJson(feeds)};
       const initialSubscriptions = ${safeJson(Array.isArray(subscriptions) ? subscriptions : [])};
+      const initialSubscriptionFolders = ${safeJson(Array.isArray(subscriptionFolders) ? subscriptionFolders : [])};
       const root = document.getElementById('feed-root');
       const readLaterRoot = document.getElementById('read-later-root');
       const subscriptionsRoot = document.getElementById('subscriptions-root');
@@ -738,14 +739,16 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
       };
       const subscriptionListState = {
         subscriptions: [],
+        folders: [],
         query: '',
         openFolders: new Set(),
       };
+      const subscriptionFolderCollator = new Intl.Collator('zh-CN', { numeric: true });
       let currentReadLaterFeed = null;
       let readLaterSubmissionActive = false;
 
       render(initialFeeds);
-      renderSubscriptions(initialSubscriptions);
+      renderSubscriptions(initialSubscriptions, initialSubscriptionFolders);
       void loadReadLaterItems();
 
       form.addEventListener('submit', async (event) => {
@@ -932,7 +935,8 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
           }
 
           const list = Array.isArray(data.subscriptions) ? data.subscriptions : [];
-          renderSubscriptions(list);
+          const nextFolders = Array.isArray(data.folders) ? data.folders : [];
+          renderSubscriptions(list, nextFolders);
           subscriptionsOpmlForm.reset();
           const added = Number(data.added || 0);
           const total = Number(data.total || 0);
@@ -1202,12 +1206,15 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
         return Boolean(normalizeFeedQuery(feedListState.query)) || feedListState.status !== 'all';
       }
 
-      function renderSubscriptions(subscriptions) {
+      function renderSubscriptions(subscriptions, folders) {
         subscriptionListState.subscriptions = (Array.isArray(subscriptions) ? subscriptions : []).map((subscription) => ({
           url: String(subscription?.url || ''),
           title: String(subscription?.title || ''),
           folder: String(subscription?.folder || ''),
         }));
+        if (Array.isArray(folders)) {
+          subscriptionListState.folders = folders.map((folder) => String(folder || '')).filter(Boolean);
+        }
         subscriptionsCount.textContent = \`\${subscriptionListState.subscriptions.length} 条\`;
         renderSubscriptionList();
       }
@@ -1269,7 +1276,23 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
           if (!groups.has(folderKey)) groups.set(folderKey, []);
           groups.get(folderKey).push(subscription);
         }
-        const sortedGroups = Array.from(groups.entries()).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        const sortedGroups = [];
+        if (groups.has('')) {
+          sortedGroups.push(['', groups.get('')]);
+        }
+        const includedFolders = new Set(['']);
+        for (const folder of subscriptionListState.folders) {
+          if (groups.has(folder) && !includedFolders.has(folder)) {
+            includedFolders.add(folder);
+            sortedGroups.push([folder, groups.get(folder)]);
+          }
+        }
+        const remainingFolders = Array.from(groups.keys())
+          .filter((folderKey) => !includedFolders.has(folderKey))
+          .sort(compareSubscriptionFolders);
+        for (const folderKey of remainingFolders) {
+          sortedGroups.push([folderKey, groups.get(folderKey)]);
+        }
 
         groupsRoot.innerHTML = visibleSubscriptions.length
           ? sortedGroups.map(([folderKey, items]) => {
@@ -1344,6 +1367,14 @@ function renderAdminPage({ feeds, folders = [], baseUrl, readLaterFeedName, subs
 
       function hasActiveSubscriptionFilters() {
         return Boolean(normalizeFeedQuery(subscriptionListState.query));
+      }
+
+      function compareSubscriptionFolders(a, b) {
+        const diff = subscriptionFolderCollator.compare(a, b);
+        if (diff !== 0) {
+          return diff;
+        }
+        return a < b ? -1 : a > b ? 1 : 0;
       }
 
       function setStatus(message) {

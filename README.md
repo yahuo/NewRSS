@@ -44,7 +44,7 @@ NewRSS 是一个面向 `Reeder` 等 RSS 阅读器的自托管 Reader View 工具
 - 全部刷新：`POST /refresh`
 - OPML 导入：`POST /api/opml/import`
 - OPML 导出：`GET /opml.xml`
-- 托管订阅列表：`GET /api/subscriptions`、`POST /api/subscriptions`、`PUT /api/subscriptions`、`DELETE /api/subscriptions?url=...`
+- 托管订阅列表：`GET /api/subscriptions`、`POST /api/subscriptions`、`PUT /api/subscriptions`、`PUT /api/subscriptions/folders`、`DELETE /api/subscriptions?url=...`
 - 托管订阅 OPML 导入/导出：`POST /api/subscriptions/import`、`GET /subscriptions.opml`
 
 新增或更新源时，可以额外传 `title` 作为管理页、OPML 和输出 Feed 使用的显示标题；新源留空时默认使用 `name`，更新现有源时留空会保留当前标题，后续刷新也不会用上游 RSS 标题覆盖它。也可以传 `translateEnabled: true`，让后续刷新自动把英文正文翻译成中文；没有配置翻译 provider 时会保留原文。
@@ -185,18 +185,21 @@ NewRSS 按当前自用场景保持**无登录、无 API Token**，并继续监�
 
 接口：
 
-- 读取列表：`GET /api/subscriptions` → `{ ok, subscriptions: [{ url, title, folder }] }`（按加入顺序稳定排序）
-- 合并新增：`POST /api/subscriptions`，请求体 `{ subscriptions: [{ url, title, folder }] }`；只添加不存在的 `url`，已存在的保持原标题和文件夹不变，返回 `{ ok, added, subscriptions }`
-- 批量更新：`PUT /api/subscriptions`，请求体格式相同；只更新已存在 `url` 的 `title` 和 `folder`，不新建，返回 `{ ok, updated, subscriptions }`
-- 删除单条：`DELETE /api/subscriptions?url=<URL编码后的地址>`；不存在也返回成功（`deleted: 0`），返回 `{ ok, deleted, subscriptions }`
-- OPML 导入：`POST /api/subscriptions/import`，请求体 `{ opmlXml }`；只添加不存在的 `url`，嵌套文件夹取最靠近订阅的那一层，返回 `{ ok, added, total, subscriptions }`
-- OPML 导出：`GET /subscriptions.opml`，按文件夹分组输出标准 OPML
+- 读取列表：`GET /api/subscriptions` → `{ ok, subscriptions: [{ url, title, folder }], folders: ["新闻", "科技"] }`（`subscriptions` 按加入顺序稳定排序，`folders` 按当前顺序列出全部非空文件夹名）
+- 合并新增：`POST /api/subscriptions`，请求体 `{ subscriptions: [{ url, title, folder }] }`；只添加不存在的 `url`，已存在的保持原标题和文件夹不变，返回 `{ ok, added, subscriptions, folders }`
+- 批量更新：`PUT /api/subscriptions`，请求体格式相同；只更新已存在 `url` 的 `title` 和 `folder`，不新建，返回 `{ ok, updated, subscriptions, folders }`
+- 调整文件夹顺序：`PUT /api/subscriptions/folders`，请求体 `{ folders: ["新闻", "科技"] }`；按给出的顺序保存，忽略当前不存在的文件夹，未列出的现有文件夹保持原相对顺序接在后面，返回 `{ ok, folders, subscriptions }`
+- 删除单条：`DELETE /api/subscriptions?url=<URL编码后的地址>`；不存在也返回成功（`deleted: 0`），返回 `{ ok, deleted, subscriptions, folders }`
+- OPML 导入：`POST /api/subscriptions/import`，请求体 `{ opmlXml }`；只添加不存在的 `url`，嵌套文件夹取最靠近订阅的那一层，返回 `{ ok, added, total, subscriptions, folders }`
+- OPML 导出：`GET /subscriptions.opml`，未分组订阅保持在最前，文件夹按 `folders` 顺序输出标准 OPML
 
 规则说明：
 
 - `url` 去首尾空白，只接受 `http` / `https`，允许局域网和内网主机名；其余按原文保存和比较，不做规范化
 - `title` 为空时默认使用 `url`
 - `folder` 是单个名称而非路径，去首尾空白后原样保存，名称中的 `/` 不会被拆分或改写
+- 文件夹顺序：从未通过 `PUT /api/subscriptions/folders` 调整过时，按 `Intl.Collator('zh-CN', { numeric: true })` 排序；调整过以后，新出现的文件夹排在最后（同一次请求中多个新文件夹按请求先后）；文件夹清空后位置删除，以后同名重新出现算新文件夹；通过一次 `PUT /api/subscriptions` 把文件夹下全部订阅改到不存在的新名时接替原位置，改成已存在的名字视为合并并保留目标文件夹的位置；未分组订阅不参与排序
+- `PUT /api/subscriptions/folders` 拒绝非数组、非字符串、空白名称或超过 2000 项的请求（返回 `400` 且不改数据），名称去首尾空白后重复项取第一次出现
 - 单次最多 2000 条，沿用 JSON 大小限制和同源写保护；整批校验通过后在同一事务内写入，任一条不合法则整批返回 `400` 且不改数据
 
 ## Read Later
@@ -562,7 +565,7 @@ The default mode is “extract original content, no server-side translation”:
 - Refresh all feeds: `POST /refresh`
 - Import OPML: `POST /api/opml/import`
 - Export OPML: `GET /opml.xml`
-- Hosted reader subscriptions: `GET /api/subscriptions`, `POST /api/subscriptions`, `PUT /api/subscriptions`, `DELETE /api/subscriptions?url=...`
+- Hosted reader subscriptions: `GET /api/subscriptions`, `POST /api/subscriptions`, `PUT /api/subscriptions`, `PUT /api/subscriptions/folders`, `DELETE /api/subscriptions?url=...`
 - Hosted subscriptions OPML import/export: `POST /api/subscriptions/import`, `GET /subscriptions.opml`
 
 When creating or updating a feed, you can additionally send `title` as the display title used by the admin page, OPML, and the generated feed. A new feed defaults to `name` when the title is blank; an existing feed keeps its current title when the value is blank, and refreshes do not overwrite it with the upstream RSS title. You can also send `translateEnabled: true` to automatically translate English article content on future refreshes; if no translation provider is configured, the original content is kept.
@@ -696,18 +699,21 @@ Unlike the server-fetched feed list (`feeds` table, `/opml.xml`, `/api/opml/impo
 
 Endpoints:
 
-- List: `GET /api/subscriptions` → `{ ok, subscriptions: [{ url, title, folder }] }` (stable insertion order)
-- Merge new items: `POST /api/subscriptions` with `{ subscriptions: [{ url, title, folder }] }`; inserts only missing `url` entries without modifying existing ones, returns `{ ok, added, subscriptions }`
-- Update existing items: `PUT /api/subscriptions` with the same payload shape; updates `title` and `folder` for existing `url` entries without creating new ones, returns `{ ok, updated, subscriptions }`
-- Delete one item: `DELETE /api/subscriptions?url=<percent-encoded-url>`; succeeds with `deleted: 0` when absent, returns `{ ok, deleted, subscriptions }`
-- Import OPML: `POST /api/subscriptions/import` with `{ opmlXml }`; inserts only missing `url` entries, flattens nested folders to the closest enclosing folder, returns `{ ok, added, total, subscriptions }`
-- Export OPML: `GET /subscriptions.opml`, standard OPML grouped by folder
+- List: `GET /api/subscriptions` → `{ ok, subscriptions: [{ url, title, folder }], folders: ["News", "Tech"] }` (`subscriptions` in stable insertion order; `folders` lists all distinct non-empty folder names in their current order)
+- Merge new items: `POST /api/subscriptions` with `{ subscriptions: [{ url, title, folder }] }`; inserts only missing `url` entries without modifying existing ones, returns `{ ok, added, subscriptions, folders }`
+- Update existing items: `PUT /api/subscriptions` with the same payload shape; updates `title` and `folder` for existing `url` entries without creating new ones, returns `{ ok, updated, subscriptions, folders }`
+- Reorder folders: `PUT /api/subscriptions/folders` with `{ folders: ["News", "Tech"] }`; saves the given order, ignores non-existent folder names, appends omitted existing folders in their previous relative order, returns `{ ok, folders, subscriptions }`
+- Delete one item: `DELETE /api/subscriptions?url=<percent-encoded-url>`; succeeds with `deleted: 0` when absent, returns `{ ok, deleted, subscriptions, folders }`
+- Import OPML: `POST /api/subscriptions/import` with `{ opmlXml }`; inserts only missing `url` entries, flattens nested folders to the closest enclosing folder, returns `{ ok, added, total, subscriptions, folders }`
+- Export OPML: `GET /subscriptions.opml`, standard OPML with ungrouped items first and folders exported in `folders` order
 
 Validation rules:
 
 - `url` is trimmed and must use `http` or `https`; private/LAN hostnames are allowed; the trimmed URL is stored and compared verbatim without normalization
 - `title` defaults to `url` when empty
 - `folder` is a flat name rather than a path; it is trimmed and stored verbatim, keeping `/` characters intact
+- Folder ordering: before any custom order is saved via `PUT /api/subscriptions/folders`, folders are sorted by `Intl.Collator('zh-CN', { numeric: true })`; after saving a custom order, newly appearing folders are appended to the end (in request order when multiple appear in one request); when a folder becomes empty its position is removed and re-creating the same name treats it as a new folder; renaming a folder in a single `PUT /api/subscriptions` (moving all subscriptions of an existing folder into a brand-new folder name so the old folder becomes empty) preserves its position, while moving into an existing folder merges and keeps the target folder's position; ungrouped subscriptions do not participate in folder ordering
+- `PUT /api/subscriptions/folders` rejects non-arrays, non-string elements, blank names, and lists over 2000 items with `400` without modifying data; names are trimmed and duplicates keep their first occurrence
 - Up to 2000 items per request under the existing JSON size limit and mutation guard; writes run in one transaction and reject the entire batch with `400` if any item is invalid
 
 ## Read Later
