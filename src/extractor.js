@@ -34,21 +34,45 @@ const looksLikeTruncatedContent = (html, text) => {
   return /(?:\u2026|\.{3})\s*$/.test(normalizedText);
 };
 
+const prepareEmbeddedHtml = (html, strategy) => {
+  if (!html || !strategy?.prepareEmbeddedDocument) {
+    return html;
+  }
+
+  const dom = new JSDOM(`<body>${html}</body>`);
+  try {
+    strategy.prepareEmbeddedDocument(dom.window.document);
+    return dom.window.document.body.innerHTML.trim();
+  } finally {
+    dom.window.close();
+  }
+};
+
 const extractEmbeddedContent = (item, strategy) => {
-  const embedded = item['content:encoded'] || item.content || item.contentSnippet || '';
+  const rawEmbedded = item['content:encoded'] || item.content || item.contentSnippet || '';
+  if (!rawEmbedded) {
+    return null;
+  }
+
+  const embedded = prepareEmbeddedHtml(rawEmbedded, strategy);
   const text = stripHtml(embedded);
   const textLength = text.length;
+  const minTextLength = strategy?.minEmbeddedContentLength ?? MIN_CONTENT_TEXT_LENGTH;
   const truncated = looksLikeTruncatedContent(embedded, text);
   const strategyAcceptsTruncatedContent = Boolean(
     truncated && strategy?.acceptTruncatedEmbeddedContent?.(text)
   );
 
-  if (textLength >= MIN_CONTENT_TEXT_LENGTH && (!truncated || strategyAcceptsTruncatedContent)) {
-    return {
-      html: sanitizeHtml(embedded, { baseUrl: item.link || '' }),
-      textLength,
-      source: 'rss',
-    };
+  if (textLength >= minTextLength && (!truncated || strategyAcceptsTruncatedContent)) {
+    const html = sanitizeHtml(embedded, { baseUrl: item.link || '' });
+    const sanitizedTextLength = stripHtml(html).length;
+    if (sanitizedTextLength >= minTextLength) {
+      return {
+        html,
+        textLength: sanitizedTextLength,
+        source: 'rss',
+      };
+    }
   }
 
   return null;

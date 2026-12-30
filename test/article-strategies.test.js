@@ -15,15 +15,23 @@ const TEST_ALLOWED_HOSTS = [
   'freedium-mirror.cfd',
   'www.nytimes.com',
   'hypebeast.com',
+  'slashdot.org',
+  'tech.slashdot.org',
+  'notslashdot.org',
   'example.com',
 ];
 
-test('article strategies only match the five supported domains', () => {
+test('article strategies only match the six supported domains', () => {
   assert.equal(getArticleStrategy('https://www.economist.com/test').name, 'economist');
   assert.equal(getArticleStrategy('https://www.newyorker.com/test').name, 'new-yorker');
   assert.equal(getArticleStrategy('https://foreignpolicy.com/test').name, 'foreign-policy');
   assert.equal(getArticleStrategy('https://www.nytimes.com/test').name, 'new-york-times');
   assert.equal(getArticleStrategy('https://hypebeast.com/test').name, 'hypebeast');
+  assert.equal(getArticleStrategy('https://slashdot.org/story/test').name, 'slashdot');
+  for (const subdomain of ['tech', 'news', 'yro', 'it', 'science']) {
+    assert.equal(getArticleStrategy(`https://${subdomain}.slashdot.org/story/test`).name, 'slashdot');
+  }
+  assert.equal(getArticleStrategy('https://notslashdot.org/story/test'), null);
   assert.equal(getArticleStrategy('https://not-economist.com/test'), null);
   assert.equal(getArticleStrategy('https://example.com/test'), null);
 });
@@ -394,6 +402,180 @@ test('other sites still treat substantial RSS content ending with read more as t
 
     assert.equal(result.source, 'readability');
     assert.match(result.html, /Complete fetched paragraph/);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('Slashdot strategy uses RSS content directly for apex and subdomains and strips footer blocks', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async () => {
+    throw new Error('unexpected page fetch');
+  };
+
+  const urls = [
+    'https://slashdot.org/story/26/12/29/1636241/example-story',
+    'https://tech.slashdot.org/story/26/12/30/0233237/example-story',
+    'https://news.slashdot.org/story/26/12/29/2136254/example-story',
+    'https://yro.slashdot.org/story/26/12/29/2113231/example-story',
+    'https://it.slashdot.org/story/26/12/28/2230244/example-story',
+    'https://science.slashdot.org/story/26/12/29/012207/example-story',
+  ];
+
+  try {
+    for (const link of urls) {
+      const result = await resolveArticleContent(
+        {
+          link,
+          content: `
+            <p>An anonymous reader cites <a href="https://example.com/report">the original report</a>.</p>
+            <blockquote><p>Quoted detail with <a href="https://example.com/ref">reference</a>.</p></blockquote>
+            <p>Closing summary paragraph.</p><p><div class="share_submission" style="position:relative;">
+            <a class="slashpop" href="http://twitter.com/home?status=Test"><img src="https://a.fsdn.com/sd/twitter_icon_large.png"></a>
+            <a class="slashpop" href="http://www.facebook.com/sharer.php?u=https%3A%2F%2Fslashdot.org%2Fstory%2Ftest"><img src="https://a.fsdn.com/sd/facebook_icon_large.png"></a>
+            </div></p><p><a href="${link}?utm_source=rss1.0moreanon&amp;utm_medium=feed">Read more of this story</a> at Slashdot.</p><iframe src="https://slashdot.org/slashdot-it.pl?op=discuss&amp;id=12345&amp;smallembed=1" style="height: 300px; width: 100%; border: none;"></iframe>
+          `,
+        },
+        {
+          timeoutMs: 5_000,
+          userAgent: 'NewRSS default user agent',
+          allowedHosts: TEST_ALLOWED_HOSTS,
+        }
+      );
+
+      assert.equal(result.source, 'rss');
+      assert.match(result.html, /https:\/\/example\.com\/report/);
+      assert.match(result.html, /<blockquote><p>Quoted detail with <a href="https:\/\/example\.com\/ref"/);
+      assert.match(result.html, /Closing summary paragraph\./);
+      assert.doesNotMatch(result.html, /share_submission/);
+      assert.doesNotMatch(result.html, /twitter_icon_large\.png/);
+      assert.doesNotMatch(result.html, /facebook_icon_large\.png/);
+      assert.doesNotMatch(result.html, /Read more of this story/i);
+      assert.doesNotMatch(result.html, /<iframe/i);
+      assert.doesNotMatch(result.html, /<p><\/p>\s*$/);
+    }
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('Slashdot strategy still uses short RSS content without fetching the article page', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async () => {
+    throw new Error('unexpected page fetch');
+  };
+
+  try {
+    const result = await resolveArticleContent(
+      {
+        link: 'https://tech.slashdot.org/story/26/12/30/0000001/short-note',
+        content: `Short Slashdot blurb with <a href="https://example.com/brief">link</a>.<p></p><div class="share_submission">
+<a class="slashpop" href="http://twitter.com/home?status=Short"><img src="https://a.fsdn.com/sd/twitter_icon_large.png"></a>
+<a class="slashpop" href="http://www.facebook.com/sharer.php?u=test"><img src="https://a.fsdn.com/sd/facebook_icon_large.png"></a>
+</div><p></p><p><a href="https://tech.slashdot.org/story/26/12/30/0000001/short-note?utm_source=rss1.0moreanon&amp;utm_medium=feed">Read more of this story</a> at Slashdot.</p>`,
+      },
+      {
+        timeoutMs: 5_000,
+        userAgent: 'NewRSS default user agent',
+        allowedHosts: TEST_ALLOWED_HOSTS,
+      }
+    );
+
+    assert.equal(result.source, 'rss');
+    assert.match(result.html, /Short Slashdot blurb with <a href="https:\/\/example\.com\/brief"/);
+    assert.doesNotMatch(result.html, /share_submission/);
+    assert.doesNotMatch(result.html, /Read more of this story/i);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('Slashdot strategy still fetches the page when no RSS body is present', async () => {
+  const originalFetch = global.fetch;
+  let fetchCount = 0;
+  global.fetch = async () => {
+    fetchCount += 1;
+    return new Response(`
+      <!doctype html>
+      <html>
+        <head><title>Fetched Slashdot page</title></head>
+        <body>
+          <article>
+            <h1>Fetched Slashdot page</h1>
+            <p>${'Complete fetched page body. '.repeat(30)}</p>
+          </article>
+        </body>
+      </html>
+    `, { status: 200 });
+  };
+
+  try {
+    const readLaterResult = await resolveArticleContent(
+      {
+        link: 'https://tech.slashdot.org/story/26/12/30/0000002/read-later',
+      },
+      {
+        timeoutMs: 5_000,
+        userAgent: 'NewRSS default user agent',
+        allowedHosts: TEST_ALLOWED_HOSTS,
+      }
+    );
+    assert.equal(readLaterResult.source, 'readability');
+    assert.equal(fetchCount, 1);
+
+    const footerOnlyResult = await resolveArticleContent(
+      {
+        link: 'https://tech.slashdot.org/story/26/12/30/0000003/footer-only',
+        content: `<p><div class="share_submission"><a href="http://twitter.com/home?status=x"><img src="https://a.fsdn.com/sd/twitter_icon_large.png"></a></div></p><p><a href="https://tech.slashdot.org/story/test">Read more of this story</a> at Slashdot.</p>`,
+      },
+      {
+        timeoutMs: 5_000,
+        userAgent: 'NewRSS default user agent',
+        allowedHosts: TEST_ALLOWED_HOSTS,
+      }
+    );
+    assert.equal(footerOnlyResult.source, 'readability');
+    assert.equal(fetchCount, 2);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('domains like notslashdot.org do not match the Slashdot strategy and still fetch the page', async () => {
+  const originalFetch = global.fetch;
+  let fetchCount = 0;
+  global.fetch = async () => {
+    fetchCount += 1;
+    return new Response(`
+      <!doctype html>
+      <html>
+        <head><title>Fetched notslashdot article</title></head>
+        <body>
+          <article>
+            <h1>Fetched notslashdot article</h1>
+            <p>${'Complete fetched notslashdot paragraph. '.repeat(30)}</p>
+          </article>
+        </body>
+      </html>
+    `, { status: 200 });
+  };
+
+  try {
+    const result = await resolveArticleContent(
+      {
+        link: 'https://notslashdot.org/story/test',
+        content: `<p>${'Substantial RSS summary. '.repeat(20)}</p><p><a href="https://notslashdot.org/story/test">Read more of this story</a> at Slashdot.</p>`,
+      },
+      {
+        timeoutMs: 5_000,
+        userAgent: 'NewRSS default user agent',
+        allowedHosts: TEST_ALLOWED_HOSTS,
+      }
+    );
+
+    assert.equal(fetchCount, 1);
+    assert.equal(result.source, 'readability');
+    assert.match(result.html, /Complete fetched notslashdot paragraph/);
   } finally {
     global.fetch = originalFetch;
   }
