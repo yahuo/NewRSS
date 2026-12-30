@@ -622,8 +622,13 @@ test('admin page renders hosted subscriptions section and imports OPML into it',
   assert.ok(section);
   assert.match(section.textContent, /阅读器订阅列表/);
   assert.match(section.textContent, /服务端不会抓取/);
+  assert.match(section.textContent, /只读/);
   assert.equal(document.getElementById('subscriptions-count').textContent.trim(), '1 条');
   assert.ok(section.querySelector('a[href="/subscriptions.opml"]'));
+  assert.deepEqual(
+    Array.from(section.querySelectorAll('#subscriptions-root details.folder')).map((folder) => folder.dataset.folder),
+    ['News']
+  );
 
   const form = document.getElementById('subscriptions-opml-form');
   const file = new dom.window.File(
@@ -638,9 +643,196 @@ test('admin page renders hosted subscriptions section and imports OPML into it',
     document.getElementById('subscriptions-status').textContent,
     '已解析 2 条，新增 1 条，跳过已存在 1 条'
   );
+  const foldersAfterImport = Array.from(section.querySelectorAll('#subscriptions-root details.folder'));
+  assert.deepEqual(
+    foldersAfterImport.map((folder) => folder.dataset.folder),
+    ['AI / ML', 'News']
+  );
+  assert.equal(section.querySelector('[data-role="subscription-list-summary"]').textContent, '共 2 条订阅');
   const importCall = requests.find((entry) => entry.url === '/api/subscriptions/import');
   assert.ok(importCall);
   assert.equal(importCall.options.method, 'POST');
+});
+
+test('hosted subscriptions list shows empty hint and updates immediately after first OPML import', async () => {
+  const dom = createAdminDom({
+    feeds: [],
+    subscriptions: [],
+    fetch: async (url) => {
+      if (url === '/api/codex/status') {
+        return jsonResponse({ ok: false, error: 'inactive' }, 404);
+      }
+      if (String(url).startsWith('/api/read-later/items?')) {
+        return jsonResponse({ items: [], total: 0, limit: 20, offset: 0 });
+      }
+      if (url === '/api/subscriptions/import') {
+        return jsonResponse({
+          ok: true,
+          added: 2,
+          total: 2,
+          subscriptions: [
+            { url: 'https://example.com/b.xml', title: 'Beta', folder: 'Tech' },
+            { url: 'https://example.com/a.xml', title: 'Alpha', folder: '' },
+          ],
+        });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    },
+  });
+
+  const { document } = dom.window;
+  const subRoot = document.getElementById('subscriptions-root');
+  assert.match(subRoot.querySelector('.empty').textContent, /还没有托管任何订阅/);
+  assert.equal(subRoot.querySelector('[data-role="subscription-search"]'), null);
+
+  const form = document.getElementById('subscriptions-opml-form');
+  const file = new dom.window.File(['<opml version="2.0"></opml>'], 'first.opml');
+  installOpmlFormData(dom.window, file);
+  form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+
+  await waitFor(() => document.getElementById('subscriptions-count').textContent.trim() === '2 条');
+  assert.deepEqual(
+    Array.from(subRoot.querySelectorAll('details.folder')).map((folder) => folder.dataset.folder),
+    ['未分类', 'Tech']
+  );
+  assert.equal(subRoot.querySelector('[data-role="subscription-list-summary"]').textContent, '共 2 条订阅');
+});
+
+test('hosted subscriptions group by verbatim folder, sort like source list, and stay read-only', () => {
+  const dom = createAdminDom({
+    feeds: [],
+    subscriptions: [
+      { url: 'https://example.com/tech-1.xml', title: 'Tech First', folder: 'Tech' },
+      { url: 'https://example.com/ai-slash.xml', title: 'AI Slash', folder: 'AI/ML' },
+      { url: 'https://example.com/uncat-1.xml', title: 'Uncat One', folder: '' },
+      { url: 'https://example.com/ai-spaced.xml', title: 'AI Spaced', folder: 'AI / ML' },
+      { url: 'https://example.com/tech-2.xml', title: '', folder: 'Tech' },
+      { url: 'https://example.com/uncat-2.xml', title: 'Uncat Two', folder: '' },
+    ],
+    fetch: adminPageBootstrapFetch,
+  });
+
+  const subRoot = dom.window.document.getElementById('subscriptions-root');
+  const folders = Array.from(subRoot.querySelectorAll('details.folder'));
+
+  assert.deepEqual(
+    folders.map((folder) => ({
+      name: folder.querySelector('.folder-name').textContent,
+      count: folder.querySelector('.folder-summary-main .pill').textContent.trim(),
+      open: folder.open,
+    })),
+    [
+      { name: '未分类', count: '2 条', open: false },
+      { name: 'AI / ML', count: '1 条', open: false },
+      { name: 'AI/ML', count: '1 条', open: false },
+      { name: 'Tech', count: '2 条', open: false },
+    ]
+  );
+
+  const techTitles = Array.from(folders[3].querySelectorAll('.feed-item strong')).map((el) => el.textContent);
+  assert.deepEqual(techTitles, ['Tech First', 'https://example.com/tech-2.xml']);
+
+  const firstLink = folders[3].querySelector('.feed-item .meta a');
+  assert.equal(firstLink.getAttribute('href'), 'https://example.com/tech-1.xml');
+  assert.equal(firstLink.getAttribute('target'), '_blank');
+  assert.equal(firstLink.getAttribute('rel'), 'noreferrer');
+
+  assert.equal(subRoot.querySelector('[data-feed-status]'), null);
+  assert.equal(subRoot.querySelector('.feed-item button'), null);
+  assert.equal(subRoot.querySelector('.feed-item [data-action]'), null);
+});
+
+test('hosted subscriptions search matches title, url, and folder while preserving manual folder state', () => {
+  const dom = createAdminDom({
+    feeds: [],
+    subscriptions: [
+      { url: 'https://example.com/alpha-feed.xml', title: 'Alpha Journal', folder: 'News' },
+      { url: 'https://feeds.example.com/beta-path.xml', title: 'Beta Weekly', folder: 'AI / ML' },
+      { url: 'https://example.com/gamma.xml', title: 'Gamma Notes', folder: '' },
+    ],
+    fetch: adminPageBootstrapFetch,
+  });
+
+  const { document } = dom.window;
+  const subRoot = document.getElementById('subscriptions-root');
+  const newsFolder = subRoot.querySelector('details.folder[data-folder="News"]');
+  newsFolder.open = true;
+  newsFolder.dispatchEvent(new dom.window.Event('toggle'));
+
+  const search = subRoot.querySelector('[data-role="subscription-search"]');
+  const clear = subRoot.querySelector('[data-role="subscription-clear"]');
+  assert.equal(clear.disabled, true);
+  search.focus();
+
+  const cases = [
+    ['ＡＬＰＨＡ', ['Alpha Journal'], '显示 1 / 3 条订阅'],
+    ['beta-path', ['Beta Weekly'], '显示 1 / 3 条订阅'],
+    ['ai / ml', ['Beta Weekly'], '显示 1 / 3 条订阅'],
+  ];
+  for (const [query, expectedTitles, expectedSummary] of cases) {
+    search.value = query;
+    search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    assert.equal(document.activeElement, search);
+    assert.equal(clear.disabled, false);
+    assert.equal(subRoot.querySelector('[data-role="subscription-list-summary"]').textContent, expectedSummary);
+    assert.deepEqual(
+      Array.from(subRoot.querySelectorAll('.feed-item strong')).map((el) => el.textContent),
+      expectedTitles
+    );
+    assert.ok(Array.from(subRoot.querySelectorAll('details.folder')).every((folder) => folder.open));
+  }
+
+  clear.click();
+  assert.equal(search.value, '');
+  assert.equal(clear.disabled, true);
+  assert.equal(subRoot.querySelector('[data-role="subscription-list-summary"]').textContent, '共 3 条订阅');
+  assert.equal(subRoot.querySelector('details.folder[data-folder="News"]').open, true);
+  assert.equal(subRoot.querySelector('details.folder[data-folder="AI / ML"]').open, false);
+
+  search.value = 'no-match-subscription';
+  search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  assert.equal(subRoot.querySelector('[data-role="subscription-list-summary"]').textContent, '显示 0 / 3 条订阅');
+  assert.match(subRoot.querySelector('[data-role="subscription-groups"] .empty').textContent, /没有匹配的订阅/);
+
+  subRoot.querySelector('[data-role="subscription-reset"]').click();
+  assert.equal(search.value, '');
+  assert.equal(subRoot.querySelectorAll('.feed-item').length, 3);
+  assert.equal(subRoot.querySelector('details.folder[data-folder="News"]').open, true);
+});
+
+test('hosted subscriptions escape HTML in title, folder, and url and neutralize non-http links', () => {
+  const dom = createAdminDom({
+    feeds: [],
+    subscriptions: [
+      {
+        url: 'https://example.com/feed?a=1&b="><img src=x onerror=alert(1)>',
+        title: '<script>alert("title")</script> & <b>Bold</b>',
+        folder: '<img src=x onerror=alert(1)> / "Quotes"',
+      },
+      {
+        url: 'javascript:alert(1)',
+        title: 'Bad Scheme',
+        folder: 'Safe',
+      },
+    ],
+    fetch: adminPageBootstrapFetch,
+  });
+
+  const subRoot = dom.window.document.getElementById('subscriptions-root');
+  assert.equal(subRoot.querySelector('script'), null);
+  assert.equal(subRoot.querySelector('img'), null);
+
+  const folders = Array.from(subRoot.querySelectorAll('details.folder'));
+  const xssFolder = folders[0];
+  assert.equal(xssFolder.querySelector('.folder-name').textContent, '<img src=x onerror=alert(1)> / "Quotes"');
+  assert.equal(xssFolder.querySelector('.feed-item strong').textContent, '<script>alert("title")</script> & <b>Bold</b>');
+  const escapedLink = xssFolder.querySelector('.feed-item .meta a');
+  assert.equal(escapedLink.getAttribute('href'), 'https://example.com/feed?a=1&b="><img src=x onerror=alert(1)>');
+  assert.equal(escapedLink.textContent, 'https://example.com/feed?a=1&b="><img src=x onerror=alert(1)>');
+
+  const safeFolder = folders[1];
+  assert.equal(safeFolder.querySelector('.feed-item .meta a'), null);
+  assert.match(safeFolder.querySelector('.feed-item .meta').textContent, /javascript:alert\(1\)/);
 });
 
 test('hosted subscriptions OPML import rejects files over 2 MiB before uploading', async () => {
