@@ -375,7 +375,7 @@ def parse_opml(data):
     return feeds
 
 
-def export_opml(feeds):
+def export_opml(feeds, folders=None):
     def outline(feed, indent):
         title = escape(feed["title"])
         site = ' htmlUrl="%s"' % escape(feed["site_url"]) if feed.get("site_url") else ""
@@ -383,7 +383,19 @@ def export_opml(feeds):
 
     lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<opml version="2.0">', "  <head><title>NewRSS</title></head>", "  <body>"]
     lines += [outline(feed, "    ") for feed in feeds if not feed["folder"]]
-    for folder in sorted({feed["folder"] for feed in feeds} - {""}):
+    existing = {feed["folder"] for feed in feeds if feed["folder"]}
+    if folders is None:
+        ordered = sorted(existing)
+    else:
+        ordered = []
+        seen = set()
+        for folder in folders:
+            if folder in existing and folder not in seen:
+                seen.add(folder)
+                ordered.append(folder)
+        for folder in sorted(existing - seen):
+            ordered.append(folder)
+    for folder in ordered:
         lines.append('    <outline text="%s" title="%s">' % (escape(folder), escape(folder)))
         lines += [outline(feed, "      ") for feed in feeds if feed["folder"] == folder]
         lines.append("    </outline>")

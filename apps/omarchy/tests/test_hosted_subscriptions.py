@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -11,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 os.environ["no_proxy"] = "127.0.0.1"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
 
+import feedparse  # noqa: E402
 from main import Reader  # noqa: E402
 
 RSS_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
@@ -26,22 +28,49 @@ PNG_ICON = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
 class HostedServer:
     """Mock NewRSS hosted subscriptions API + local RSS feeds & OPML."""
 
-    def __init__(self, prefix=""):
+    def __init__(self, prefix="", support_folders=False):
         self.prefix = prefix.rstrip("/")
+        self.support_folders = support_folders
         self.subscriptions = []  # [{"url": ..., "title": ..., "folder": ...}]
+        self.folder_order = None  # None = sort by name; list[str] = custom order
         self.feeds = {}  # path+query -> (title, item_title, guid)
         self.opml_body = ""
         self.requests = []  # list of (method, path, query, body)
         self.mode = "ok"  # "ok", "500", "201", "non_json", "bad_ok", "bad_list", "bad_item", "bad_types", "dup_url"
+        self.folders_mode = "ok"  # "ok", "500", "missing_folders", "bad_folders"
         self.error_body = None
         self.get_started = threading.Event()
         self.get_release = None  # optional Event to stall GET /api/subscriptions
         self.put_started = threading.Event()
         self.put_release = None  # optional Event to stall PUT /api/subscriptions
+        self.put_folders_started = threading.Event()
+        self.put_folders_release = None  # optional Event to stall PUT /api/subscriptions/folders
+        self.put_folders_delay = 0.0
         self.feed_started = threading.Event()
         self.feed_release = None  # optional Event to stall RSS feed GET
         self.lock = threading.Lock()
         owner = self
+
+        def current_folders_locked():
+            existing = {row["folder"] for row in owner.subscriptions if row.get("folder")}
+            if not existing:
+                return []
+            if owner.folder_order is None:
+                return sorted(existing)
+            ordered = []
+            included = set()
+            for name in owner.folder_order:
+                if name in existing and name not in included:
+                    included.add(name)
+                    ordered.append(name)
+            for name in sorted(existing - included):
+                ordered.append(name)
+            return ordered
+
+        def with_folders_locked(payload):
+            if owner.support_folders:
+                payload["folders"] = current_folders_locked()
+            return payload
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_):
@@ -64,6 +93,9 @@ class HostedServer:
 
             def api_path(self):
                 return owner.prefix + "/api/subscriptions"
+
+            def folders_api_path(self):
+                return owner.prefix + "/api/subscriptions/folders"
 
             def maybe_fail(self):
                 mode = owner.mode
@@ -139,7 +171,8 @@ class HostedServer:
                         return
                     with owner.lock:
                         snapshot = [dict(row) for row in owner.subscriptions]
-                    self.send_json(200, {"ok": True, "subscriptions": snapshot})
+                        payload = with_folders_locked({"ok": True, "subscriptions": snapshot})
+                    self.send_json(200, payload)
                     return
                 if split.path == "/list.opml":
                     self.send_raw(200, owner.opml_body.encode("utf-8"), "application/xml")
@@ -177,15 +210,19 @@ class HostedServer:
                     added = 0
                     for item in items:
                         if item["url"] not in existing:
+                            folder = item.get("folder") or ""
                             owner.subscriptions.append({
                                 "url": item["url"],
                                 "title": item.get("title") or item["url"],
-                                "folder": item.get("folder") or "",
+                                "folder": folder,
                             })
                             existing.add(item["url"])
+                            if owner.folder_order is not None and folder and folder not in owner.folder_order:
+                                owner.folder_order.append(folder)
                             added += 1
                     snapshot = [dict(row) for row in owner.subscriptions]
-                self.send_json(200, {"ok": True, "added": added, "subscriptions": snapshot})
+                    payload = with_folders_locked({"ok": True, "added": added, "subscriptions": snapshot})
+                self.send_json(200, payload)
 
             def do_PUT(self):
                 split = urlsplit(self.path)
@@ -193,6 +230,52 @@ class HostedServer:
                 body = json.loads(raw) if raw else {}
                 with owner.lock:
                     owner.requests.append(("PUT", split.path, split.query, body))
+                if split.path == self.folders_api_path():
+                    if not owner.support_folders:
+                        self.send_json(404, {"ok": False, "error": "not found"})
+                        return
+                    owner.put_folders_started.set()
+                    if owner.put_folders_release is not None:
+                        owner.put_folders_release.wait(timeout=5)
+                    if owner.put_folders_delay:
+                        time.sleep(owner.put_folders_delay)
+                    if self.maybe_fail():
+                        return
+                    if owner.folders_mode == "500":
+                        self.send_json(500, {"ok": False, "error": "folders boom"})
+                        return
+                    if owner.folders_mode == "missing_folders":
+                        with owner.lock:
+                            snapshot = [dict(row) for row in owner.subscriptions]
+                        self.send_json(200, {"ok": True, "subscriptions": snapshot})
+                        return
+                    if owner.folders_mode == "bad_folders":
+                        with owner.lock:
+                            snapshot = [dict(row) for row in owner.subscriptions]
+                        self.send_json(200, {"ok": True, "subscriptions": snapshot, "folders": [123]})
+                        return
+                    requested = body.get("folders")
+                    if not isinstance(requested, list) or any(not isinstance(x, str) or not x.strip() for x in requested):
+                        self.send_json(400, {"ok": False, "error": "invalid folders"})
+                        return
+                    with owner.lock:
+                        current = current_folders_locked()
+                        current_set = set(current)
+                        next_order = []
+                        seen = set()
+                        for name in [x.strip() for x in requested]:
+                            if name in current_set and name not in seen:
+                                seen.add(name)
+                                next_order.append(name)
+                        for name in current:
+                            if name not in seen:
+                                seen.add(name)
+                                next_order.append(name)
+                        owner.folder_order = next_order
+                        snapshot = [dict(row) for row in owner.subscriptions]
+                        payload = {"ok": True, "folders": list(next_order), "subscriptions": snapshot}
+                    self.send_json(200, payload)
+                    return
                 if split.path != self.api_path():
                     self.send_json(404, {"ok": False, "error": "not found"})
                     return
@@ -203,6 +286,8 @@ class HostedServer:
                     return
                 items = body.get("subscriptions") or []
                 with owner.lock:
+                    before_folders = {row["folder"] for row in owner.subscriptions if row.get("folder")}
+                    before_by_url = {row["url"]: row.get("folder") or "" for row in owner.subscriptions}
                     by_url = {row["url"]: row for row in owner.subscriptions}
                     updated = 0
                     for item in items:
@@ -211,8 +296,37 @@ class HostedServer:
                             row["title"] = item["title"] or item["url"]
                             row["folder"] = item["folder"]
                             updated += 1
+                    if owner.folder_order is not None and updated > 0:
+                        after_folders = {row["folder"] for row in owner.subscriptions if row.get("folder")}
+                        sources = {}
+                        for row in owner.subscriptions:
+                            f = row.get("folder") or ""
+                            if f and f not in before_folders:
+                                sources.setdefault(f, set()).add(before_by_url.get(row["url"], ""))
+                        replacements = {}
+                        for new_f, srcs in sources.items():
+                            if len(srcs) == 1:
+                                old_f = next(iter(srcs))
+                                if old_f and old_f not in after_folders and old_f in owner.folder_order:
+                                    replacements[old_f] = new_f
+                        next_order = []
+                        seen = set()
+                        for f in owner.folder_order:
+                            cand = replacements.get(f, f)
+                            if cand in after_folders and cand not in seen:
+                                seen.add(cand)
+                                next_order.append(cand)
+                        for item in items:
+                            f = item.get("folder") or ""
+                            if f and f in after_folders and f not in seen:
+                                seen.add(f)
+                                next_order.append(f)
+                        for f in sorted(after_folders - seen):
+                            next_order.append(f)
+                        owner.folder_order = next_order
                     snapshot = [dict(row) for row in owner.subscriptions]
-                self.send_json(200, {"ok": True, "updated": updated, "subscriptions": snapshot})
+                    payload = with_folders_locked({"ok": True, "updated": updated, "subscriptions": snapshot})
+                self.send_json(200, payload)
 
             def do_DELETE(self):
                 split = urlsplit(self.path)
@@ -229,8 +343,12 @@ class HostedServer:
                     before = len(owner.subscriptions)
                     owner.subscriptions = [row for row in owner.subscriptions if row["url"] != target]
                     deleted = before - len(owner.subscriptions)
+                    if owner.folder_order is not None and deleted > 0:
+                        existing = {row["folder"] for row in owner.subscriptions if row.get("folder")}
+                        owner.folder_order = [f for f in owner.folder_order if f in existing]
                     snapshot = [dict(row) for row in owner.subscriptions]
-                self.send_json(200, {"ok": True, "deleted": deleted, "subscriptions": snapshot})
+                    payload = with_folders_locked({"ok": True, "deleted": deleted, "subscriptions": snapshot})
+                self.send_json(200, payload)
 
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = "http://127.0.0.1:%d" % self.http.server_port
@@ -921,6 +1039,461 @@ class HostedSubscriptionsTests(unittest.TestCase):
 
         self.assertTrue(save_res["r"]["ok"])
         self.assertEqual({f["url"] for f in self.ask("state")["feeds"]}, {self.feed_a, self.feed_b})
+
+
+class FolderOrderTests(unittest.TestCase):
+    def setUp(self):
+        self._saved_env = {k: os.environ.get(k) for k in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE", "HOME")}
+        for key in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"):
+            os.environ.pop(key, None)
+        os.environ["LANG"] = "zh_CN.UTF-8"
+        self.folder = tempfile.TemporaryDirectory()
+        os.environ["HOME"] = self.folder.name
+        self.server = HostedServer(support_folders=True)
+        self.messages = []
+        self.msg_lock = threading.Lock()
+        self.req_id = 0
+        self.reader = self._new_reader()
+        self.feed_a = self.server.register_feed("/feed-a.xml", "Feed A", "Art A", "ga")
+        self.feed_b = self.server.register_feed("/feed-b.xml", "Feed B", "Art B", "gb")
+        self.feed_c = self.server.register_feed("/feed-c.xml", "Feed C", "Art C", "gc")
+        self.feed_d = self.server.register_feed("/feed-d.xml", "Feed D", "Art D", "gd")
+        self.feed_e = self.server.register_feed("/feed-e.xml", "Feed E", "Art E", "ge")
+
+    def _new_reader(self):
+        return Reader(
+            os.path.join(self.folder.name, "data"),
+            os.path.join(self.folder.name, "cache"),
+            "/usr/bin/true",
+            self._emit,
+        )
+
+    def _emit(self, message):
+        with self.msg_lock:
+            self.messages.append(message)
+
+    def tearDown(self):
+        self.settle()
+        self.server.close()
+        self.reader.store.db.close()
+        self.folder.cleanup()
+        for key, value in self._saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def ask(self, command, **arguments):
+        with self.msg_lock:
+            self.req_id += 1
+            rid = self.req_id
+        self.reader.handle(dict(arguments, id=rid, cmd=command))
+        return self._take_reply(rid)
+
+    def dispatch_req(self, command, **arguments):
+        with self.msg_lock:
+            self.req_id += 1
+            rid = self.req_id
+        self.reader.dispatch(dict(arguments, id=rid, cmd=command))
+        return rid
+
+    def _take_reply(self, rid):
+        deadline = time.monotonic() + 5
+        while True:
+            with self.msg_lock:
+                for message in self.messages:
+                    if message.get("id") == rid:
+                        self.messages.remove(message)
+                        return message
+            self.assertLess(time.monotonic(), deadline, "timed out waiting for reply %s" % rid)
+            time.sleep(0.01)
+
+    def until(self, condition):
+        deadline = time.monotonic() + 5
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, "timed out")
+            time.sleep(0.01)
+
+    def settle(self):
+        self.until(
+            lambda: not self.reader.syncing.locked()
+            and not self.reader.sync_wanted.is_set()
+            and not self.reader.refreshing.locked()
+            and not self.reader.loading_icons.locked()
+            and not self.reader.saving
+            and self.reader._move_pending == 0
+        )
+
+    def test_hosted_order_follows_server_on_connect_refresh_and_mutations(self):
+        self.server.subscriptions = [
+            {"url": self.feed_a, "title": "A", "folder": "Alpha"},
+            {"url": self.feed_b, "title": "B", "folder": "Beta"},
+            {"url": self.feed_c, "title": "C", "folder": "Gamma"},
+        ]
+        self.server.folder_order = ["Gamma", "Alpha", "Beta"]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+        self.assertEqual(self.ask("state")["folders"], ["Gamma", "Alpha", "Beta"])
+
+        # Refresh follows updated server order.
+        self.server.folder_order = ["Beta", "Gamma", "Alpha"]
+        self.reader.sync_subscriptions()
+        self.assertEqual(self.ask("state")["folders"], ["Beta", "Gamma", "Alpha"])
+
+        # Add new folder -> server appends it at end and client follows.
+        self.assertTrue(self.ask("add", input=self.feed_d, folder="Delta")["ok"])
+        self.settle()
+        self.assertEqual(self.ask("state")["folders"], ["Beta", "Gamma", "Alpha", "Delta"])
+
+        # Rename folder -> server keeps position and client follows.
+        self.assertTrue(self.ask("rename_folder", folder="Gamma", name="Zeta")["ok"])
+        self.assertEqual(self.ask("state")["folders"], ["Beta", "Zeta", "Alpha", "Delta"])
+
+        # Delete last feed in folder -> server removes folder and client follows.
+        fid_beta = next(f["id"] for f in self.ask("state")["feeds"] if f["folder"] == "Beta")
+        self.assertTrue(self.ask("delete", feed=fid_beta)["ok"])
+        self.assertEqual(self.ask("state")["folders"], ["Zeta", "Alpha", "Delta"])
+
+    def test_hosted_move_folder_writes_server_handles_boundaries_and_rollback_on_failure(self):
+        self.server.subscriptions = [
+            {"url": self.feed_a, "title": "A", "folder": "Alpha"},
+            {"url": self.feed_b, "title": "B", "folder": "Beta"},
+            {"url": self.feed_c, "title": "C", "folder": "Gamma"},
+        ]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+        self.assertEqual(self.ask("state")["folders"], ["Alpha", "Beta", "Gamma"])
+
+        # Boundary: first up / last down -> no-op, no HTTP request.
+        self.server.requests.clear()
+        top = self.ask("move_folder", folder="Alpha", delta=-1)
+        bottom = self.ask("move_folder", folder="Gamma", delta=1)
+        self.assertTrue(top["ok"] and not top["moved"])
+        self.assertTrue(bottom["ok"] and not bottom["moved"])
+        self.assertEqual(self.server.requests, [])
+
+        # Move down writes PUT /api/subscriptions/folders and adopts server response.
+        moved = self.ask("move_folder", folder="Alpha", delta=1)
+        self.assertTrue(moved["ok"] and moved["moved"])
+        self.assertEqual(moved["folders"], ["Beta", "Alpha", "Gamma"])
+        self.assertEqual(self.ask("state")["folders"], ["Beta", "Alpha", "Gamma"])
+        self.assertEqual(self.server.folder_order, ["Beta", "Alpha", "Gamma"])
+        self.assertEqual(
+            [(r[0], r[1], r[3]) for r in self.server.requests],
+            [("PUT", "/api/subscriptions/folders", {"folders": ["Beta", "Alpha", "Gamma"]})],
+        )
+
+        # Server failure leaves local order untouched and returns error.
+        self.server.folders_mode = "500"
+        failed = self.ask("move_folder", folder="Alpha", delta=1)
+        self.assertFalse(failed["ok"])
+        self.assertEqual(failed["error"], "folders boom")
+        self.assertEqual(self.ask("state")["folders"], ["Beta", "Alpha", "Gamma"])
+
+        # Missing or invalid folders field in PUT /api/subscriptions/folders fails without changing local order.
+        for bad_mode in ("missing_folders", "bad_folders"):
+            self.server.folders_mode = bad_mode
+            bad = self.ask("move_folder", folder="Alpha", delta=1)
+            self.assertFalse(bad["ok"], bad_mode)
+            self.assertEqual(self.ask("state")["folders"], ["Beta", "Alpha", "Gamma"], bad_mode)
+
+    def test_hosted_inflight_old_refresh_does_not_overwrite_folder_order(self):
+        self.server.subscriptions = [
+            {"url": self.feed_a, "title": "A", "folder": "Alpha"},
+            {"url": self.feed_b, "title": "B", "folder": "Beta"},
+            {"url": self.feed_c, "title": "C", "folder": "Gamma"},
+        ]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+
+        # Case 1: GET started before move_folder completes and returns stale order afterward.
+        self.server.get_started.clear()
+        self.server.get_release = threading.Event()
+        sync_thread = threading.Thread(target=self.reader.sync_subscriptions)
+        sync_thread.start()
+        self.assertTrue(self.server.get_started.wait(timeout=3))
+
+        self.assertTrue(self.ask("move_folder", folder="Alpha", delta=1)["ok"])
+        self.assertEqual(self.ask("state")["folders"], ["Beta", "Alpha", "Gamma"])
+
+        # Simulate stale GET seeing old order before the move.
+        self.server.folder_order = ["Alpha", "Beta", "Gamma"]
+        self.server.get_release.set()
+        sync_thread.join(timeout=3)
+        self.assertFalse(sync_thread.is_alive())
+        self.assertEqual(self.ask("state")["folders"], ["Beta", "Alpha", "Gamma"])
+
+        # Case 2: GET starts while PUT /api/subscriptions/folders is in-flight and sees stale order.
+        self.server.folder_order = ["Beta", "Alpha", "Gamma"]
+        self.server.put_folders_started.clear()
+        self.server.put_folders_release = threading.Event()
+        self.server.get_started.clear()
+        self.server.get_release = threading.Event()
+
+        move_res = {}
+        move_thread = threading.Thread(
+            target=lambda: move_res.setdefault("r", self.ask("move_folder", folder="Alpha", delta=1))
+        )
+        move_thread.start()
+        self.assertTrue(self.server.put_folders_started.wait(timeout=3))
+
+        sync_thread2 = threading.Thread(target=self.reader.sync_subscriptions)
+        sync_thread2.start()
+        self.assertTrue(self.server.get_started.wait(timeout=3))
+
+        # Let PUT finish first (saves ["Beta", "Gamma", "Alpha"]), then release stale GET.
+        self.server.put_folders_release.set()
+        move_thread.join(timeout=3)
+        self.assertTrue(move_res["r"]["ok"])
+        self.assertEqual(self.ask("state")["folders"], ["Beta", "Gamma", "Alpha"])
+
+        self.server.folder_order = ["Beta", "Alpha", "Gamma"]
+        self.server.get_release.set()
+        sync_thread2.join(timeout=3)
+        self.assertEqual(self.ask("state")["folders"], ["Beta", "Gamma", "Alpha"])
+
+    def test_rapid_consecutive_folder_moves_via_dispatch_preserve_every_step(self):
+        self.server.subscriptions = [
+            {"url": self.feed_a, "title": "A", "folder": "Alpha"},
+            {"url": self.feed_b, "title": "B", "folder": "Beta"},
+            {"url": self.feed_c, "title": "C", "folder": "Gamma"},
+            {"url": self.feed_d, "title": "D", "folder": "Delta"},
+        ]
+        self.server.folder_order = ["Alpha", "Beta", "Gamma", "Delta"]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+        self.server.requests.clear()
+
+        # Simulate network latency on PUT /api/subscriptions/folders while firing rapid moves:
+        # 4 downs (only first 3 move Alpha to the end; 4th is at boundary and must not send HTTP) + 1 up.
+        self.server.put_folders_delay = 0.05
+        rids = [
+            self.dispatch_req("move_folder", folder="Alpha", delta=1),
+            self.dispatch_req("move_folder", folder="Alpha", delta=1),
+            self.dispatch_req("move_folder", folder="Alpha", delta=1),
+            self.dispatch_req("move_folder", folder="Alpha", delta=1),
+            self.dispatch_req("move_folder", folder="Alpha", delta=-1),
+        ]
+        replies = [self._take_reply(rid) for rid in rids]
+        self.settle()
+
+        self.assertEqual([r["ok"] for r in replies], [True, True, True, True, True])
+        self.assertEqual([r["moved"] for r in replies], [True, True, True, False, True])
+        self.assertEqual(self.ask("state")["folders"], ["Beta", "Gamma", "Alpha", "Delta"])
+        self.assertEqual(self.server.folder_order, ["Beta", "Gamma", "Alpha", "Delta"])
+        put_calls = [r for r in self.server.requests if r[0] == "PUT" and r[1] == "/api/subscriptions/folders"]
+        self.assertEqual(len(put_calls), 4)
+
+    def test_queued_folder_moves_abort_when_subscriptions_url_changes_or_clears(self):
+        self.server.subscriptions = [
+            {"url": self.feed_a, "title": "A", "folder": "Alpha"},
+            {"url": self.feed_b, "title": "B", "folder": "Beta"},
+            {"url": self.feed_c, "title": "C", "folder": "Gamma"},
+        ]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+
+        self.server.put_folders_started.clear()
+        self.server.put_folders_release = threading.Event()
+        rid1 = self.dispatch_req("move_folder", folder="Alpha", delta=1)
+        self.assertTrue(self.server.put_folders_started.wait(timeout=3))
+        rid2 = self.dispatch_req("move_folder", folder="Alpha", delta=1)
+
+        # Clear subscriptions URL while rid1 is in-flight and rid2 is queued.
+        self.assertTrue(self.ask("subscriptions_url", url="")["ok"])
+        self.server.put_folders_release.set()
+        r1 = self._take_reply(rid1)
+        r2 = self._take_reply(rid2)
+        self.settle()
+
+        self.assertFalse(r1["ok"])
+        self.assertFalse(r2["ok"])
+        self.assertEqual(self.ask("state")["folders"], ["Alpha", "Beta", "Gamma"])
+
+    def test_legacy_server_without_folders_field_sorts_by_name_and_move_fails_safely(self):
+        # Start with a modern server and custom order.
+        self.server.subscriptions = [
+            {"url": self.feed_a, "title": "A", "folder": "Zulu"},
+            {"url": self.feed_b, "title": "B", "folder": "Alpha"},
+        ]
+        self.server.folder_order = ["Zulu", "Alpha"]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+        self.assertEqual(self.ask("state")["folders"], ["Zulu", "Alpha"])
+
+        # Connect to a legacy server whose responses omit `folders` and lack PUT /api/subscriptions/folders.
+        legacy = HostedServer(support_folders=False)
+        self.addCleanup(legacy.close)
+        lf1 = legacy.register_feed("/l1.xml", "L1", "LA1", "lg1")
+        lf2 = legacy.register_feed("/l2.xml", "L2", "LA2", "lg2")
+        legacy.subscriptions = [
+            {"url": lf1, "title": "L1", "folder": "Zulu"},
+            {"url": lf2, "title": "L2", "folder": "Alpha"},
+        ]
+        self.assertTrue(self.ask("subscriptions_url", url=legacy.sub_url)["ok"])
+        self.settle()
+        self.assertEqual(self.ask("state")["folders"], ["Alpha", "Zulu"])
+
+        # Moving a folder fails with HTTP 404 (or server error) and keeps order unchanged.
+        failed = self.ask("move_folder", folder="Alpha", delta=1)
+        self.assertFalse(failed["ok"])
+        self.assertEqual(self.ask("state")["folders"], ["Alpha", "Zulu"])
+
+    def test_local_mode_folder_order_persistence_and_rules(self):
+        self.assertTrue(self.ask("add", input=self.feed_a, folder="Charlie")["ok"])
+        self.assertTrue(self.ask("add", input=self.feed_b, folder="Alpha")["ok"])
+        self.assertTrue(self.ask("add", input=self.feed_c, folder="Beta")["ok"])
+        self.settle()
+        # Uncustomized -> sorted by name.
+        self.assertEqual(self.ask("state")["folders"], ["Alpha", "Beta", "Charlie"])
+
+        # Move Charlie up once -> ["Alpha", "Charlie", "Beta"].
+        res = self.ask("move_folder", folder="Charlie", delta=-1)
+        self.assertTrue(res["ok"] and res["moved"])
+        self.assertEqual(self.ask("state")["folders"], ["Alpha", "Charlie", "Beta"])
+
+        # Restart reader -> custom order is preserved.
+        self.reader.store.db.close()
+        self.reader = self._new_reader()
+        self.assertEqual(self.ask("state")["folders"], ["Alpha", "Charlie", "Beta"])
+
+        # Adding a feed in a new folder appends that folder at the end.
+        self.assertTrue(self.ask("add", input=self.feed_d, folder="AAA")["ok"])
+        self.settle()
+        self.assertEqual(self.ask("state")["folders"], ["Alpha", "Charlie", "Beta", "AAA"])
+
+        # Renaming a folder to a new name keeps its original position.
+        self.assertTrue(self.ask("rename_folder", folder="Charlie", name="Delta")["ok"])
+        self.assertEqual(self.ask("state")["folders"], ["Alpha", "Delta", "Beta", "AAA"])
+
+        # Renaming a folder to an existing name merges and keeps the existing folder's position.
+        self.assertTrue(self.ask("rename_folder", folder="AAA", name="Alpha")["ok"])
+        self.assertEqual(self.ask("state")["folders"], ["Alpha", "Delta", "Beta"])
+
+        # Deleting the last feed in a folder removes its position; recreating appends it at the end.
+        fid_delta = next(f["id"] for f in self.ask("state")["feeds"] if f["folder"] == "Delta")
+        self.assertTrue(self.ask("delete", feed=fid_delta)["ok"])
+        self.assertEqual(self.ask("state")["folders"], ["Alpha", "Beta"])
+        self.assertTrue(self.ask("add", input=self.feed_e, folder="Delta")["ok"])
+        self.settle()
+        self.assertEqual(self.ask("state")["folders"], ["Alpha", "Beta", "Delta"])
+
+    def test_clearing_online_url_keeps_subscriptions_and_folder_order(self):
+        self.server.subscriptions = [
+            {"url": self.feed_a, "title": "A", "folder": "Alpha"},
+            {"url": self.feed_b, "title": "B", "folder": "Beta"},
+            {"url": self.feed_c, "title": "C", "folder": "Gamma"},
+        ]
+        self.server.folder_order = ["Gamma", "Beta", "Alpha"]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+
+        # Clear online URL: keep feeds and exact folder order.
+        self.assertTrue(self.ask("subscriptions_url", url="")["ok"])
+        state = self.ask("state")
+        self.assertEqual(state["subscriptions_url"], "")
+        self.assertEqual(state["folders"], ["Gamma", "Beta", "Alpha"])
+        self.assertEqual({f["url"] for f in state["feeds"]}, {self.feed_a, self.feed_b, self.feed_c})
+
+        # Further local moves & restarts keep working without contacting server.
+        self.server.requests.clear()
+        self.assertTrue(self.ask("move_folder", folder="Alpha", delta=-1)["ok"])
+        self.assertEqual(self.server.requests, [])
+        self.reader.store.db.close()
+        self.reader = self._new_reader()
+        self.assertEqual(self.ask("state")["folders"], ["Gamma", "Alpha", "Beta"])
+
+    def test_export_opml_and_offline_startup_use_saved_folder_order(self):
+        self.server.subscriptions = [
+            {"url": self.feed_a, "title": "A", "folder": "Alpha"},
+            {"url": self.feed_b, "title": "B", "folder": "Beta"},
+            {"url": self.feed_c, "title": "C", "folder": "Gamma"},
+            {"url": self.feed_d, "title": "Loose", "folder": ""},
+        ]
+        self.server.folder_order = ["Gamma", "Alpha", "Beta"]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+
+        # Exported OPML follows the exact folder order, with ungrouped feeds first.
+        export_reply = self.ask("export")
+        self.assertTrue(export_reply["ok"])
+        with open(export_reply["path"], "rb") as file:
+            exported = feedparse.parse_opml(file.read())
+        self.assertEqual([item["folder"] for item in exported], ["", "Gamma", "Alpha", "Beta"])
+
+        # Stop server and reopen reader offline -> last saved folder order is shown immediately.
+        self.server.mode = "500"
+        self.reader.store.db.close()
+        self.reader = self._new_reader()
+        self.assertEqual(self.ask("state")["folders"], ["Gamma", "Alpha", "Beta"])
+        self.reader.refresh(wait=True)
+        self.assertEqual(self.ask("state")["folders"], ["Gamma", "Alpha", "Beta"])
+
+    def test_legacy_database_opens_in_reader_and_supports_folder_order(self):
+        self.reader.store.db.close()
+        db_path = os.path.join(self.folder.name, "data", "reader.db")
+        os.remove(db_path)
+        conn = sqlite3.connect(db_path)
+        conn.executescript(
+            """
+            CREATE TABLE feeds (
+              id INTEGER PRIMARY KEY,
+              url TEXT NOT NULL UNIQUE,
+              title TEXT NOT NULL,
+              site_url TEXT,
+              folder TEXT NOT NULL DEFAULT '',
+              etag TEXT,
+              last_modified TEXT,
+              last_error TEXT,
+              last_fetched_at REAL,
+              created_at REAL NOT NULL,
+              icon BLOB
+            );
+            CREATE TABLE entries (
+              id INTEGER PRIMARY KEY,
+              feed_id INTEGER NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
+              guid TEXT NOT NULL,
+              url TEXT,
+              title TEXT NOT NULL,
+              author TEXT,
+              summary TEXT NOT NULL DEFAULT '',
+              content_html TEXT NOT NULL DEFAULT '',
+              image_url TEXT,
+              video_id TEXT,
+              published_at REAL NOT NULL,
+              fetched_at REAL NOT NULL,
+              read INTEGER NOT NULL DEFAULT 0,
+              UNIQUE(feed_id, guid)
+            );
+            CREATE TABLE saved (
+              id INTEGER PRIMARY KEY,
+              url TEXT NOT NULL,
+              site TEXT NOT NULL,
+              title TEXT NOT NULL,
+              author TEXT,
+              summary TEXT NOT NULL DEFAULT '',
+              content_html TEXT NOT NULL DEFAULT '',
+              image_url TEXT,
+              published_at REAL NOT NULL
+            );
+            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            """
+        )
+        conn.execute(
+            "INSERT INTO feeds (url, title, folder, created_at) VALUES (?, ?, ?, ?)",
+            (self.feed_a, "A", "Zulu", 1.0),
+        )
+        conn.execute(
+            "INSERT INTO feeds (url, title, folder, created_at) VALUES (?, ?, ?, ?)",
+            (self.feed_b, "B", "Alpha", 1.0),
+        )
+        conn.commit()
+        conn.close()
+
+        self.reader = self._new_reader()
+        self.assertEqual(self.ask("state")["folders"], ["Alpha", "Zulu"])
+        self.assertTrue(self.ask("move_folder", folder="Zulu", delta=-1)["ok"])
+        self.assertEqual(self.ask("state")["folders"], ["Zulu", "Alpha"])
 
 
 if __name__ == "__main__":

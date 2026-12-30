@@ -65,6 +65,8 @@ Window {
 
     // What the backend last told.
     property var feeds: []
+    property var folderOrder: []
+    property int pendingFolderMoves: 0
     property int starredCount: 0
     property string server: ""
     property string syncError: ""
@@ -165,6 +167,7 @@ Window {
       { title: I18n.t("shortcuts.feeds"), keys: [
         ["Enter", I18n.t("shortcuts.open_feed")], ["z", I18n.t("shortcuts.toggle_folder")],
         ["R", I18n.t("shortcuts.rename")], ["f", I18n.t("shortcuts.move_folder")],
+        ["J / K", I18n.t("shortcuts.reorder_folder")],
         ["x", I18n.t("shortcuts.unsubscribe")], ["e", I18n.t("shortcuts.export_opml")]] },
       { title: I18n.t("shortcuts.list"), keys: [
         ["Enter", I18n.t("shortcuts.read")], ["m", I18n.t("shortcuts.toggle_read")],
@@ -201,12 +204,19 @@ Window {
         if (!modal) copySelection()
         return
       }
+      var onlyShift = (event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) === Qt.ShiftModifier
       switch (event.key) {
       case Qt.Key_Escape: back(); return
       case Qt.Key_Tab: cycle(1); return
       case Qt.Key_Backtab: cycle(-1); return
-      case Qt.Key_Down: move(0, 1); return
-      case Qt.Key_Up: move(0, -1); return
+      case Qt.Key_Down:
+        if (onlyShift && !modal && currentSidebarFolder() !== "") moveFolder(1)
+        else move(0, 1)
+        return
+      case Qt.Key_Up:
+        if (onlyShift && !modal && currentSidebarFolder() !== "") moveFolder(-1)
+        else move(0, -1)
+        return
       case Qt.Key_Left: move(-1, 0); return
       case Qt.Key_Right: move(1, 0); return
       case Qt.Key_Return:
@@ -313,7 +323,8 @@ Window {
       loadEntries()
     }
 
-    function loadState() {
+    function loadState(followKey) {
+      var target = typeof followKey === "string" ? followKey : ""
       ask("state", {}, function(reply) {
         var error = reply.sync_error || ""
         if (error && error !== syncError) say(error, true)
@@ -334,7 +345,7 @@ Window {
           reply.resolved_ui_language || "en",
           false
         )
-        showFeeds(reply.feeds)
+        showFeeds(reply.feeds, reply.folders, target)
       })
     }
 
@@ -389,17 +400,36 @@ Window {
       }
     }
 
-    function showFeeds(told) {
+    function showFeeds(told, toldFolders, followKey) {
       var folders = {}, names = [], loose = [], total = 0, i, f
       feeds = told
       for (i = 0; i < feeds.length; i++) {
         var feed = feeds[i]
         total += feed.unread
         if (!feed.folder) { loose.push(feed); continue }
-        if (!folders[feed.folder]) { folders[feed.folder] = []; names.push(feed.folder) }
+        if (!folders[feed.folder]) folders[feed.folder] = []
         folders[feed.folder].push(feed)
       }
-      names.sort(function(a, b) { return a.localeCompare(b) })
+      var provided = toldFolders !== undefined ? toldFolders : folderOrder
+      var included = {}
+      if (provided && provided.length) {
+        for (i = 0; i < provided.length; i++) {
+          var folderName = provided[i]
+          if (folders[folderName] && !included[folderName]) {
+            included[folderName] = true
+            names.push(folderName)
+          }
+        }
+      }
+      var extra = []
+      for (var name in folders) {
+        if (!included[name]) extra.push(name)
+      }
+      if (extra.length) {
+        extra.sort(function(a, b) { return a.localeCompare(b) })
+        for (i = 0; i < extra.length; i++) names.push(extra[i])
+      }
+      folderOrder = names
       var all = [
         { kind: "all", title: I18n.t("sidebar.all"), count: total },
         { kind: "starred", title: I18n.t("sidebar.starred"), count: starredCount }
@@ -417,7 +447,12 @@ Window {
       for (i = 0; i < loose.length; i++) all.push(feedRow(loose[i], false))
 
       var text = JSON.stringify(all)
-      if (text === rowsText) return
+      if (text === rowsText) {
+        if (followKey && rows[sidebarCursor] && keyOf(rows[sidebarCursor]) === followKey) {
+          sidebar.positionViewAtIndex(sidebarCursor, ListView.Contain)
+        }
+        return
+      }
       var cursor = rows[sidebarCursor] ? keyOf(rows[sidebarCursor]) : keyOf(scope)
       var y = sidebar.contentY
       rowsText = text
@@ -446,7 +481,8 @@ Window {
       }
       var at = indexOfRow(cursor)
       sidebarCursor = Math.max(0, at < 0 ? indexOfRow(scopeRow()) : at)
-      if (scopeLost || at < 0) sidebar.positionViewAtIndex(sidebarCursor, ListView.Contain)
+      var followNow = !!followKey && rows[sidebarCursor] && keyOf(rows[sidebarCursor]) === followKey
+      if (scopeLost || at < 0 || followNow) sidebar.positionViewAtIndex(sidebarCursor, ListView.Contain)
     }
 
     function choose(index) {
@@ -469,6 +505,32 @@ Window {
     function managed(kind) {
       var row = rows[sidebarCursor]
       return pane === 0 && row && (row.kind === "feed" || row.kind === kind) ? row : null
+    }
+
+    function currentSidebarFolder() {
+      var row = rows[sidebarCursor]
+      return pane === 0 && row && row.kind === "folder" ? row.value : ""
+    }
+
+    function moveFolder(delta) {
+      var name = currentSidebarFolder()
+      if (!name) return
+      if (pendingFolderMoves === 0) {
+        var at = folderOrder.indexOf(name)
+        if (at < 0 || at + delta < 0 || at + delta >= folderOrder.length) return
+      }
+      var key = "folder:" + name
+      pendingFolderMoves += 1
+      ask("move_folder", { folder: name, delta: delta }, function(reply) {
+        pendingFolderMoves = Math.max(0, pendingFolderMoves - 1)
+        if (reply.moved) {
+          loadState(key)
+          loadEntries()
+        }
+      }, function(error) {
+        pendingFolderMoves = Math.max(0, pendingFolderMoves - 1)
+        say(error, true)
+      })
     }
 
     function add() {
@@ -995,6 +1057,8 @@ Window {
       else if (text === "b") toggleSidebar()
       else if (text === "R") rename()
       else if (text === "f") moveToFolder()
+      else if (text === "J") moveFolder(1)
+      else if (text === "K") moveFolder(-1)
       else if (text === "z") toggleCollapsed()
       else if (text === "e") exportOpml()
     }

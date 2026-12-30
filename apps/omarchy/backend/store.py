@@ -1,7 +1,11 @@
 """Subscriptions and entries in SQLite. Same schema as the Apple app."""
 
+import re
 import sqlite3
 import time
+
+FOLDER_ORDER_SENTINEL = ""
+FOLDER_ORDER_SENTINEL_POSITION = -1
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS feeds (
@@ -47,7 +51,19 @@ CREATE TABLE IF NOT EXISTS saved (
   published_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS folder_orders (
+  folder TEXT PRIMARY KEY,
+  position INTEGER NOT NULL
+);
 """
+
+
+def _folder_sort_key(name):
+    parts = re.split(r"(\d+)", name)
+    return (
+        [(0, int(part)) if part.isdigit() else (1, part.casefold()) for part in parts],
+        name,
+    )
 
 # `saved` is a copy of the Read Later list on the NewRSS server, replaced by
 # every sync; `id` is the server's. Among entries such a row goes by its
@@ -117,11 +133,86 @@ class Store:
     def feeds_in_folder(self, folder):
         return self._rows("SELECT id, url, title, site_url, folder FROM feeds WHERE folder = ?", (folder,))
 
-    def sync_feeds(self, items, subscriptions_url=None):
+    def _existing_folders(self):
+        return {
+            row["folder"]
+            for row in self.db.execute("SELECT DISTINCT folder FROM feeds WHERE folder != ''")
+        }
+
+    def _read_folder_order_state(self):
+        rows = self.db.execute("SELECT folder FROM folder_orders ORDER BY position ASC, folder ASC").fetchall()
+        return len(rows) > 0, [row["folder"] for row in rows if row["folder"] != FOLDER_ORDER_SENTINEL]
+
+    def _replace_folder_order(self, folders):
+        self.db.execute("DELETE FROM folder_orders")
+        self.db.execute(
+            "INSERT INTO folder_orders (folder, position) VALUES (?, ?)",
+            (FOLDER_ORDER_SENTINEL, FOLDER_ORDER_SENTINEL_POSITION),
+        )
+        for position, folder in enumerate(folders):
+            self.db.execute(
+                "INSERT INTO folder_orders (folder, position) VALUES (?, ?)",
+                (folder, position),
+            )
+
+    def _clear_folder_order(self):
+        self.db.execute("DELETE FROM folder_orders")
+
+    @staticmethod
+    def _merge_folder_order(preferred, existing):
+        ordered = []
+        included = set()
+        for folder in preferred:
+            if folder in existing and folder not in included:
+                included.add(folder)
+                ordered.append(folder)
+        missing = sorted((folder for folder in existing if folder not in included), key=_folder_sort_key)
+        ordered.extend(missing)
+        return ordered
+
+    def folders(self, feeds=None):
+        """All non-empty folder names in display order."""
+        if feeds is None:
+            existing = self._existing_folders()
+        else:
+            existing = {feed["folder"] for feed in feeds if feed.get("folder")}
+        if not existing:
+            return []
+        has_saved, saved = self._read_folder_order_state()
+        if not has_saved:
+            return sorted(existing, key=_folder_sort_key)
+        return self._merge_folder_order(saved, existing)
+
+    def set_folder_order(self, requested_folders):
+        """Saves custom folder order for existing folders, keeping unlisted ones in relative order."""
+        self.db.execute("BEGIN")
+        try:
+            current = self.folders()
+            current_set = set(current)
+            next_order = []
+            included = set()
+            for folder in requested_folders:
+                if folder in current_set and folder not in included:
+                    included.add(folder)
+                    next_order.append(folder)
+            for folder in current:
+                if folder not in included:
+                    included.add(folder)
+                    next_order.append(folder)
+            self._replace_folder_order(next_order)
+            self.db.execute("COMMIT")
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
+        return next_order
+
+    def sync_feeds(self, items, subscriptions_url=None, folders=None):
         """Reconciles local feeds to match `items` in one transaction.
 
         Feeds whose `url` stays keep their id, entries, read state and icon.
         When `subscriptions_url` is given, it is saved in the same transaction.
+        When `folders` is a list, it replaces the saved folder order; when None,
+        any saved custom folder order is cleared so folders sort by name.
         Returns the ids of newly inserted feeds.
         """
         now = time.time()
@@ -155,6 +246,11 @@ class Store:
                     "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
                     ("subscriptions_url", subscriptions_url),
                 )
+            if folders is None:
+                self._clear_folder_order()
+            else:
+                existing_folders = {item["folder"] for item in items if item.get("folder")}
+                self._replace_folder_order(self._merge_folder_order(folders, existing_folders))
             self.db.execute("COMMIT")
         except Exception:
             self.db.execute("ROLLBACK")
@@ -163,11 +259,28 @@ class Store:
 
     def insert_feed(self, url, title, site_url, folder):
         """The new feed's id, or None when the address is already subscribed."""
-        cursor = self.db.execute(
-            "INSERT OR IGNORE INTO feeds (url, title, site_url, folder, created_at) VALUES (?, ?, ?, ?, ?)",
-            (url, title, site_url, folder, time.time()),
-        )
-        return cursor.lastrowid if cursor.rowcount else None
+        self.db.execute("BEGIN")
+        try:
+            cursor = self.db.execute(
+                "INSERT OR IGNORE INTO feeds (url, title, site_url, folder, created_at) VALUES (?, ?, ?, ?, ?)",
+                (url, title, site_url, folder, time.time()),
+            )
+            feed_id = cursor.lastrowid if cursor.rowcount else None
+            if feed_id is not None and folder:
+                has_saved, saved = self._read_folder_order_state()
+                if has_saved:
+                    existing = self._existing_folders()
+                    preferred = [name for name in saved if name in existing]
+                    if folder not in preferred:
+                        preferred.append(folder)
+                    next_order = self._merge_folder_order(preferred, existing)
+                    if next_order != saved:
+                        self._replace_folder_order(next_order)
+            self.db.execute("COMMIT")
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
+        return feed_id
 
     def record_fetch(self, feed_id, etag, modified, site_url):
         self.db.execute(
@@ -188,13 +301,62 @@ class Store:
         self.db.execute("UPDATE feeds SET title = ? WHERE id = ?", (title, feed_id))
 
     def move_feed(self, feed_id, folder):
-        self.db.execute("UPDATE feeds SET folder = ? WHERE id = ?", (folder, feed_id))
+        self.db.execute("BEGIN")
+        try:
+            cursor = self.db.execute("UPDATE feeds SET folder = ? WHERE id = ?", (folder, feed_id))
+            if cursor.rowcount:
+                has_saved, saved = self._read_folder_order_state()
+                if has_saved:
+                    existing = self._existing_folders()
+                    preferred = [name for name in saved if name in existing]
+                    if folder and folder in existing and folder not in preferred:
+                        preferred.append(folder)
+                    next_order = self._merge_folder_order(preferred, existing)
+                    if next_order != saved:
+                        self._replace_folder_order(next_order)
+            self.db.execute("COMMIT")
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
 
     def rename_folder(self, old, new):
-        self.db.execute("UPDATE feeds SET folder = ? WHERE folder = ?", (new, old))
+        if not old or not new or old == new:
+            return
+        self.db.execute("BEGIN")
+        try:
+            has_saved, saved = self._read_folder_order_state()
+            before_existing = self._existing_folders() if has_saved else set()
+            current_before = self.folders() if has_saved else []
+            cursor = self.db.execute("UPDATE feeds SET folder = ? WHERE folder = ?", (new, old))
+            if cursor.rowcount and has_saved:
+                after_existing = self._existing_folders()
+                if new in before_existing:
+                    preferred = [name for name in current_before if name != old]
+                else:
+                    preferred = [new if name == old else name for name in current_before]
+                next_order = self._merge_folder_order(preferred, after_existing)
+                if next_order != saved:
+                    self._replace_folder_order(next_order)
+            self.db.execute("COMMIT")
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
 
     def delete_feed(self, feed_id):
-        self.db.execute("DELETE FROM feeds WHERE id = ?", (feed_id,))
+        self.db.execute("BEGIN")
+        try:
+            cursor = self.db.execute("DELETE FROM feeds WHERE id = ?", (feed_id,))
+            if cursor.rowcount:
+                has_saved, saved = self._read_folder_order_state()
+                if has_saved:
+                    existing = self._existing_folders()
+                    next_order = self._merge_folder_order(saved, existing)
+                    if next_order != saved:
+                        self._replace_folder_order(next_order)
+            self.db.execute("COMMIT")
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
 
     # MARK: Icons
 

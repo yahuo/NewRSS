@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -73,6 +74,26 @@ def _parse_subscriptions(answer):
     return parsed
 
 
+def _parse_folders(answer, required=False):
+    if "folders" not in answer:
+        if required:
+            raise net.FetchError(i18n.t("en", "error.invalid_response"), key="error.invalid_response")
+        return None
+    raw = answer.get("folders")
+    if not isinstance(raw, list):
+        raise net.FetchError(i18n.t("en", "error.invalid_response"), key="error.invalid_response")
+    parsed = []
+    seen = set()
+    for name in raw:
+        if not isinstance(name, str) or not name or name != name.strip() or _has_control(name):
+            raise net.FetchError(i18n.t("en", "error.invalid_response"), key="error.invalid_response")
+        if name in seen:
+            raise net.FetchError(i18n.t("en", "error.invalid_response"), key="error.invalid_response")
+        seen.add(name)
+        parsed.append(name)
+    return parsed
+
+
 class Reader:
     def __init__(self, data_dir, cache_dir, opener, emit):
         os.makedirs(data_dir, exist_ok=True)
@@ -94,6 +115,10 @@ class Reader:
         self.sub_save_seq = 0
         self.sub_url_epoch = 0
         self.subscriptions_sync_error = ""
+        self._move_queue = queue.Queue()
+        self._move_worker = None
+        self._move_worker_lock = threading.Lock()
+        self._move_pending = 0
         self.saving = set()  # addresses the server is fetching for its Read Later
         self.opener = opener
         self.emit = emit
@@ -115,13 +140,53 @@ class Reader:
             return self._t(error.key, lang)
         return str(error)
 
-    def handle(self, request):
+    def dispatch(self, request):
+        """Routes a JSON request: folder moves run strictly FIFO on a dedicated
+        worker thread; other network commands run on their own threads;
+        everything else answers immediately."""
+        cmd = request.get("cmd")
+        if cmd == "move_folder":
+            with self.lock:
+                context = (self.store.setting("subscriptions_url"), self.sub_url_epoch)
+                self._move_pending += 1
+            self._ensure_move_worker()
+            self._move_queue.put((request, context))
+        elif cmd in (
+            "add", "star", "picture", "models", "translate",
+            "subscriptions_url", "rename", "move", "rename_folder", "delete",
+        ):
+            threading.Thread(target=self.handle, args=(request,), daemon=True).start()
+        else:
+            self.handle(request)
+
+    def _ensure_move_worker(self):
+        with self._move_worker_lock:
+            if self._move_worker is not None and self._move_worker.is_alive():
+                return
+            self._move_worker = threading.Thread(target=self._run_move_queue, daemon=True)
+            self._move_worker.start()
+
+    def _run_move_queue(self):
+        while True:
+            request, context = self._move_queue.get()
+            try:
+                self.handle(request, _context=context)
+            finally:
+                with self.lock:
+                    self._move_pending = max(0, self._move_pending - 1)
+                self._move_queue.task_done()
+
+    def handle(self, request, _context=None):
         reply = {"id": request.get("id"), "ok": True}
         try:
             command = getattr(self, "cmd_" + str(request.get("cmd")), None)
             if command is None:
                 raise Failure(self._t("error.unknown_command"))
-            reply.update(command(request) or {})
+            if _context is not None and request.get("cmd") == "move_folder":
+                result = self.cmd_move_folder(request, _context=_context)
+            else:
+                result = command(request)
+            reply.update(result or {})
         except (Failure, net.FetchError) as error:
             reply = {"id": request.get("id"), "ok": False, "error": self._error_text(error)}
         except Exception as error:  # a broken request must not take the window's backend down
@@ -133,6 +198,7 @@ class Reader:
     def cmd_state(self, _):
         with self.lock:
             feeds = self.store.feeds()
+            folders = self.store.folders(feeds)
             icons = self.store.icons()
             starred = len(self.store.saved())
             server = self.store.setting("server")
@@ -146,7 +212,7 @@ class Reader:
             feed["icon"] = self._icon_file(icons.get(feed["id"]))
         system_ui_language = languages.system_ui_language()
         return {
-            "feeds": feeds, "starred": starred, "server": server, "sync_error": self.sync_error,
+            "feeds": feeds, "folders": folders, "starred": starred, "server": server, "sync_error": self.sync_error,
             "subscriptions_url": subscriptions_url, "subscriptions_sync_error": subscriptions_sync_error,
             "ai": ai, "bilingual": bilingual, "subtitle_language": subtitle_language,
             "system_language": languages.system_language(), "subtitle_languages": languages.choices(),
@@ -514,20 +580,20 @@ class Reader:
     # MARK: Subscriptions
 
     @staticmethod
-    def _call_subscriptions(method, sub_url, payload=None, query=""):
+    def _call_subscriptions(method, sub_url, payload=None, query="", path_suffix="", require_folders=False):
         answer = net.call(
-            method, _subscriptions_api(sub_url) + query, payload, expected_status=200, server_error=True
+            method, _subscriptions_api(sub_url) + path_suffix + query, payload, expected_status=200, server_error=True
         )
-        return answer, _parse_subscriptions(answer)
+        return answer, _parse_subscriptions(answer), _parse_folders(answer, required=require_folders)
 
-    def _apply_subscriptions(self, sub_url, url_epoch, subscriptions, post_sync=None):
+    def _apply_subscriptions(self, sub_url, url_epoch, subscriptions, folders=None, post_sync=None):
         """Commits a server-returned subscription list if the URL did not change mid-flight."""
         stale = False
         with self.lock:
             if self.sub_url_epoch != url_epoch or self.store.setting("subscriptions_url") != sub_url:
                 stale = True
             else:
-                added_ids = self.store.sync_feeds(subscriptions)
+                added_ids = self.store.sync_feeds(subscriptions, folders=folders)
                 self.sub_seq += 1
                 self.sub_applied_seq = self.sub_seq
                 self.subscriptions_sync_error = ""
@@ -563,7 +629,7 @@ class Reader:
             self.sub_seq += 1
             req_seq = self.sub_seq
         try:
-            _, subscriptions = self._call_subscriptions("GET", url)
+            _, subscriptions, folders = self._call_subscriptions("GET", url)
         except net.FetchError as error:
             raise Failure(self._t("error.subscriptions_sync", error=self._error_text(error))) from None
         stale_url = False
@@ -574,7 +640,7 @@ class Reader:
                     if self.sub_save_seq != save_seq or self.sub_url_epoch != start_epoch:
                         stale_url = True
                     elif req_seq > self.sub_applied_seq:
-                        added_ids = self.store.sync_feeds(subscriptions, subscriptions_url=url)
+                        added_ids = self.store.sync_feeds(subscriptions, subscriptions_url=url, folders=folders)
                         self.sub_applied_seq = req_seq
                         self.subscriptions_sync_error = ""
         else:
@@ -582,7 +648,7 @@ class Reader:
                 if self.sub_save_seq != save_seq:
                     stale_url = True
                 else:
-                    added_ids = self.store.sync_feeds(subscriptions, subscriptions_url=url)
+                    added_ids = self.store.sync_feeds(subscriptions, subscriptions_url=url, folders=folders)
                     self.sub_url_epoch += 1
                     self.sub_seq += 1
                     self.sub_applied_seq = self.sub_seq
@@ -603,7 +669,7 @@ class Reader:
             self.sub_seq += 1
             req_seq = self.sub_seq
         try:
-            _, subscriptions = self._call_subscriptions("GET", sub_url)
+            _, subscriptions, folders = self._call_subscriptions("GET", sub_url)
         except net.FetchError as error:
             message = self._t("error.subscriptions_sync", error=self._error_text(error))
             with self.lock:
@@ -626,7 +692,7 @@ class Reader:
                     or req_seq <= self.sub_applied_seq
                 ):
                     return False
-                self.store.sync_feeds(subscriptions)
+                self.store.sync_feeds(subscriptions, folders=folders)
                 self.sub_applied_seq = req_seq
                 self.subscriptions_sync_error = ""
         self.emit({"event": "changed"})
@@ -659,7 +725,7 @@ class Reader:
                         raise Failure(self._t("error.already_subscribed"))
                     threading.Thread(target=self._load_icons, daemon=True).start()
                     return {"feed": feed_id}
-                answer, subscriptions = self._call_subscriptions(
+                answer, subscriptions, folders = self._call_subscriptions(
                     "POST", sub_url, {"subscriptions": [{"url": url, "title": title, "folder": folder}]}
                 )
                 added_count = answer.get("added")
@@ -673,7 +739,9 @@ class Reader:
                         self._store(fetched, feed_id)
                     return feed_id
 
-                added_ids, feed_id = self._apply_subscriptions(sub_url, url_epoch, subscriptions, post_sync=store_fetched)
+                added_ids, feed_id = self._apply_subscriptions(
+                    sub_url, url_epoch, subscriptions, folders=folders, post_sync=store_fetched
+                )
             other_added = [item for item in added_ids if item != feed_id]
             if other_added:
                 threading.Thread(
@@ -717,11 +785,11 @@ class Reader:
                 return {"added": added}
             if not items:
                 raise Failure(self._t("error.already_subscribed"))
-            answer, subscriptions = self._call_subscriptions("POST", sub_url, {"subscriptions": items})
+            answer, subscriptions, folders = self._call_subscriptions("POST", sub_url, {"subscriptions": items})
             added_count = answer.get("added")
             if type(added_count) is not int:
                 raise net.FetchError(i18n.t("en", "error.invalid_response"), key="error.invalid_response")
-            added_ids, _ = self._apply_subscriptions(sub_url, url_epoch, subscriptions)
+            added_ids, _ = self._apply_subscriptions(sub_url, url_epoch, subscriptions, folders=folders)
         if added_ids:
             threading.Thread(target=self.refresh, kwargs={"feed_ids": added_ids, "wait": True}, daemon=True).start()
         if added_count == 0:
@@ -752,10 +820,10 @@ class Reader:
                 raise Failure(self._t("error.subscriptions_url_changed"))
             if feed is None:
                 return
-            _, subscriptions = self._call_subscriptions(
+            _, subscriptions, folders = self._call_subscriptions(
                 "PUT", sub_url, {"subscriptions": [{"url": feed["url"], "title": title, "folder": feed["folder"]}]}
             )
-            added_ids, _ = self._apply_subscriptions(sub_url, url_epoch, subscriptions)
+            added_ids, _ = self._apply_subscriptions(sub_url, url_epoch, subscriptions, folders=folders)
         if added_ids:
             threading.Thread(target=self.refresh, kwargs={"feed_ids": added_ids, "wait": True}, daemon=True).start()
 
@@ -780,10 +848,10 @@ class Reader:
                 raise Failure(self._t("error.subscriptions_url_changed"))
             if feed is None:
                 return
-            _, subscriptions = self._call_subscriptions(
+            _, subscriptions, folders = self._call_subscriptions(
                 "PUT", sub_url, {"subscriptions": [{"url": feed["url"], "title": feed["title"], "folder": folder}]}
             )
-            added_ids, _ = self._apply_subscriptions(sub_url, url_epoch, subscriptions)
+            added_ids, _ = self._apply_subscriptions(sub_url, url_epoch, subscriptions, folders=folders)
         if added_ids:
             threading.Thread(target=self.refresh, kwargs={"feed_ids": added_ids, "wait": True}, daemon=True).start()
 
@@ -811,10 +879,55 @@ class Reader:
             if not targets:
                 return
             payload = [{"url": feed["url"], "title": feed["title"], "folder": name} for feed in targets]
-            _, subscriptions = self._call_subscriptions("PUT", sub_url, {"subscriptions": payload})
-            added_ids, _ = self._apply_subscriptions(sub_url, url_epoch, subscriptions)
+            _, subscriptions, folders = self._call_subscriptions("PUT", sub_url, {"subscriptions": payload})
+            added_ids, _ = self._apply_subscriptions(sub_url, url_epoch, subscriptions, folders=folders)
         if added_ids:
             threading.Thread(target=self.refresh, kwargs={"feed_ids": added_ids, "wait": True}, daemon=True).start()
+
+    def cmd_move_folder(self, request, _context=None):
+        """Moves a folder one step up (delta=-1) or down (delta=1)."""
+        folder = request.get("folder")
+        delta = request.get("delta")
+        if not isinstance(folder, str) or not folder or type(delta) is not int or delta not in (-1, 1):
+            return {"moved": False}
+        if _context is not None:
+            start_sub_url, start_epoch = _context
+        else:
+            with self.lock:
+                start_sub_url = self.store.setting("subscriptions_url")
+                start_epoch = self.sub_url_epoch
+        with self.sub_write_lock:
+            stale = False
+            with self.lock:
+                sub_url = self.store.setting("subscriptions_url")
+                url_epoch = self.sub_url_epoch
+                if url_epoch != start_epoch or sub_url != start_sub_url:
+                    stale = True
+                else:
+                    current = self.store.folders()
+                    try:
+                        index = current.index(folder)
+                    except ValueError:
+                        return {"moved": False, "folders": current}
+                    target_index = index + delta
+                    if target_index < 0 or target_index >= len(current):
+                        return {"moved": False, "folders": current}
+                    target = list(current)
+                    target[index], target[target_index] = target[target_index], target[index]
+                    if not sub_url:
+                        saved = self.store.set_folder_order(target)
+                        return {"moved": True, "folders": saved}
+            if stale:
+                raise Failure(self._t("error.subscriptions_url_changed"))
+            _, subscriptions, folders = self._call_subscriptions(
+                "PUT", sub_url, {"folders": target}, path_suffix="/folders", require_folders=True
+            )
+            added_ids, saved_folders = self._apply_subscriptions(
+                sub_url, url_epoch, subscriptions, folders=folders, post_sync=lambda _: self.store.folders()
+            )
+        if added_ids:
+            threading.Thread(target=self.refresh, kwargs={"feed_ids": added_ids, "wait": True}, daemon=True).start()
+        return {"moved": True, "folders": saved_folders}
 
     def cmd_delete(self, request):
         with self.lock:
@@ -836,10 +949,10 @@ class Reader:
                 raise Failure(self._t("error.subscriptions_url_changed"))
             if feed is None:
                 return
-            _, subscriptions = self._call_subscriptions(
+            _, subscriptions, folders = self._call_subscriptions(
                 "DELETE", sub_url, query="?url=" + quote(feed["url"], safe="")
             )
-            added_ids, _ = self._apply_subscriptions(sub_url, url_epoch, subscriptions)
+            added_ids, _ = self._apply_subscriptions(sub_url, url_epoch, subscriptions, folders=folders)
         if added_ids:
             threading.Thread(target=self.refresh, kwargs={"feed_ids": added_ids, "wait": True}, daemon=True).start()
 
@@ -847,11 +960,12 @@ class Reader:
         """Writes the subscriptions as OPML into the downloads folder."""
         with self.lock:
             feeds = self.store.feeds()
+            folders = self.store.folders(feeds)
         folder = os.path.expanduser("~/Downloads")
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, "NewRSS.opml")
         with open(path, "w", encoding="utf-8") as file:
-            file.write(export_opml(feeds))
+            file.write(export_opml(feeds, folders))
         return {"path": path}
 
     # MARK: Refresh
@@ -983,15 +1097,7 @@ def main():
             continue
         if not isinstance(request, dict):
             continue
-        # Commands that may wait for the network run on their own thread;
-        # everything else answers at once.
-        if request.get("cmd") in (
-            "add", "star", "picture", "models", "translate",
-            "subscriptions_url", "rename", "move", "rename_folder", "delete",
-        ):
-            threading.Thread(target=reader.handle, args=(request,), daemon=True).start()
-        else:
-            reader.handle(request)
+        reader.dispatch(request)
     # The window closed. Fetches still under way are not worth waiting for.
     sys.stdout.flush()
     os._exit(0)
