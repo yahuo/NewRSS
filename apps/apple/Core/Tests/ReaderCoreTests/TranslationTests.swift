@@ -95,33 +95,42 @@ struct TranslationTests {
     ([], SubtitleLanguage.english),
   ])
   func resolvesSystemSubtitleLanguage(preferred: [String], expected: SubtitleLanguage) {
-    #expect(SubtitleLanguage.system.resolved(preferredLanguages: preferred) == expected)
-    #expect(SubtitleLanguage.japanese.resolved(preferredLanguages: preferred) == .japanese)
+    #expect(SubtitleLanguage.allCases.count == 10)
+    #expect(SubtitleLanguage.systemDefault(preferredLanguages: preferred) == expected)
   }
 
-  @Test func defaultSubtitleLanguageDoesNotPersistAndFollowsSystemChanges() throws {
+  @Test func defaultSubtitleLanguageDoesNotPersistAndFollowsSystemChanges() async throws {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).sqlite").path
     defer { try? FileManager.default.removeItem(atPath: path) }
 
+    let url = "http://ai-default-lang.test/v1/chat/completions"
+    StubProtocol.set(url, answer("{\"id\":\"s1\",\"text\":\"こんにちは。\"}"))
+
     var system = ["en-US"]
-    let store = try ReaderStore(databasePath: path, preferredLanguages: { system })
-    #expect(store.subtitleLanguage == .system)
-    #expect(store.systemSubtitleLanguage == .english)
+    let store = try ReaderStore(databasePath: path, fetcher: StubProtocol.fetcher(), preferredLanguages: { system })
+    #expect(store.subtitleLanguage == nil)
     #expect(store.effectiveSubtitleLanguage == .english)
 
     let db = try Database(path: path)
     #expect(try !db.hasSetting("subtitles.language"))
 
     system = ["ja-JP"]
-    #expect(store.systemSubtitleLanguage == .japanese)
     #expect(store.effectiveSubtitleLanguage == .japanese)
 
+    try await store.setAI(AIModel(baseURL: "http://ai-default-lang.test/v1", apiKey: "key", name: "small"))
+    let request = try #require(StubProtocol.requests(to: url).last)
+    let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+    let messages = try #require(body["messages"] as? [[String: String]])
+    #expect(messages.first?["content"]?.contains("准确翻译成自然的 日本語。") == true)
+    #expect(try !db.hasSetting("subtitles.language"))
+
     let reopened = try ReaderStore(databasePath: path, preferredLanguages: { ["zh-Hant-TW"] })
-    #expect(reopened.subtitleLanguage == .system)
+    #expect(reopened.subtitleLanguage == nil)
     #expect(reopened.effectiveSubtitleLanguage == .traditionalChinese)
+    #expect(try !db.hasSetting("subtitles.language"))
   }
 
-  @Test func chosenSubtitleLanguagePersistsAndClearingRestoresSystem() throws {
+  @Test func chosenSubtitleLanguagePersists() throws {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).sqlite").path
     defer { try? FileManager.default.removeItem(atPath: path) }
 
@@ -130,16 +139,16 @@ struct TranslationTests {
     #expect(store.subtitleLanguage == .japanese)
     #expect(store.effectiveSubtitleLanguage == .japanese)
 
-    let reopened = try ReaderStore(databasePath: path, preferredLanguages: { ["en-US"] })
+    let reopened = try ReaderStore(databasePath: path, preferredLanguages: { ["pt-BR"] })
     #expect(reopened.subtitleLanguage == .japanese)
     #expect(reopened.effectiveSubtitleLanguage == .japanese)
 
-    try reopened.setSubtitleLanguage(.system)
+    // An empty stored value (e.g. from an older build) falls back to the system language.
     let db = try Database(path: path)
-    #expect(try !db.hasSetting("subtitles.language"))
-    let reopenedSystem = try ReaderStore(databasePath: path, preferredLanguages: { ["pt-BR"] })
-    #expect(reopenedSystem.subtitleLanguage == .system)
-    #expect(reopenedSystem.effectiveSubtitleLanguage == .portuguese)
+    try db.setSetting("subtitles.language", "")
+    let reopenedEmpty = try ReaderStore(databasePath: path, preferredLanguages: { ["pt-BR"] })
+    #expect(reopenedEmpty.subtitleLanguage == nil)
+    #expect(reopenedEmpty.effectiveSubtitleLanguage == .portuguese)
   }
 
   @Test func interfaceLanguageDoesNotAffectSubtitleLanguage() throws {
@@ -149,14 +158,13 @@ struct TranslationTests {
     let store = try ReaderStore(databasePath: path, preferredLanguages: { ["en-US"] })
     try store.setLanguage(.simplifiedChinese)
     #expect(store.effectiveLocale.identifier == "zh-Hans")
-    #expect(store.subtitleLanguage == .system)
-    #expect(store.systemSubtitleLanguage == .english)
+    #expect(store.subtitleLanguage == nil)
     #expect(store.effectiveSubtitleLanguage == .english)
 
     let jaStore = try ReaderStore(databasePath: ":memory:", preferredLanguages: { ["ja-JP"] })
     try jaStore.setLanguage(.simplifiedChinese)
     #expect(jaStore.effectiveLocale.identifier == "zh-Hans")
-    #expect(jaStore.systemSubtitleLanguage == .japanese)
+    #expect(jaStore.subtitleLanguage == nil)
     #expect(jaStore.effectiveSubtitleLanguage == .japanese)
   }
 
@@ -198,7 +206,7 @@ struct TranslationTests {
 
     let store = try ReaderStore(databasePath: path, preferredLanguages: { ["en-US"] })
     #expect(store.bilingual)
-    #expect(store.subtitleLanguage == .system)
+    #expect(store.subtitleLanguage == nil)
 
     try store.setSubtitleLanguage(.traditionalChinese)
     let reopened = try ReaderStore(databasePath: path, preferredLanguages: { ["en-US"] })

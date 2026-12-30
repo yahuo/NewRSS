@@ -80,13 +80,10 @@ Window {
     property var subtitleLanguages: []
     readonly property string resolvedSubtitleLanguage: subtitleLanguage || systemLanguage
     readonly property var subtitleLanguageOptions: {
-      var systemLabel = "English"
       var list = []
       for (var i = 0; i < subtitleLanguages.length; i++) {
-        if (subtitleLanguages[i].code === systemLanguage) systemLabel = subtitleLanguages[i].name
         list.push({ code: subtitleLanguages[i].code, label: subtitleLanguages[i].name })
       }
-      list.unshift({ code: "", label: I18n.t("lang.follow_system", { language: systemLabel }) })
       return list
     }
     // Saved interface language setting (empty follows the system) and choices from the backend.
@@ -1722,7 +1719,7 @@ Window {
                 width: parent.width
                 overlay: settingsDropdownOverlay
                 options: root.subtitleLanguageOptions
-                currentCode: root.subtitleLanguage
+                currentCode: root.resolvedSubtitleLanguage
                 nextItem: subtitleStyle
                 onSelected: function(code) { root.saveSubtitleLanguage(code) }
               }

@@ -23,8 +23,8 @@ public final class ReaderStore {
   public private(set) var ai = AIModel()
   /// Whether subtitles show the original line above the translated one.
   public private(set) var bilingual = false
-  /// The chosen subtitle target language; `.system` follows the OS.
-  public private(set) var subtitleLanguage: SubtitleLanguage = .system
+  /// The explicitly chosen subtitle target language; `nil` uses the OS language.
+  public private(set) var subtitleLanguage: SubtitleLanguage?
   /// The chosen interface language; `.system` follows the OS.
   public private(set) var language: InterfaceLanguage = .system
   /// Set when an action fails; the UI shows and clears it.
@@ -64,7 +64,7 @@ public final class ReaderStore {
       baseURL: try database.setting("ai.base-url"), apiKey: try database.setting("ai.api-key"),
       name: try database.setting("ai.model"))
     bilingual = try database.setting("subtitles.bilingual") == "1"
-    subtitleLanguage = SubtitleLanguage(rawValue: try database.setting("subtitles.language")) ?? .system
+    subtitleLanguage = SubtitleLanguage(rawValue: try database.setting("subtitles.language"))
     language = InterfaceLanguage(rawValue: try database.setting("ui.language")) ?? .system
     saved = try database.saved()
   }
@@ -217,25 +217,14 @@ public final class ReaderStore {
     try await fetcher.models(of: input.tidied)
   }
 
-  /// The concrete subtitle language resolved from the OS's preferred languages,
-  /// independent of the app's interface language.
-  public var systemSubtitleLanguage: SubtitleLanguage {
-    SubtitleLanguage.system.resolved(preferredLanguages: preferredLanguages())
-  }
-
   /// The concrete subtitle target language currently in effect.
   public var effectiveSubtitleLanguage: SubtitleLanguage {
-    subtitleLanguage.resolved(preferredLanguages: preferredLanguages())
+    subtitleLanguage ?? SubtitleLanguage.systemDefault(preferredLanguages: preferredLanguages())
   }
 
-  /// Persists the subtitle target language choice. Choosing `.system` clears
-  /// any stored override instead of persisting the resolved system language.
+  /// Persists the chosen subtitle target language.
   public func setSubtitleLanguage(_ value: SubtitleLanguage) throws {
-    if value == .system {
-      try database.removeSetting("subtitles.language")
-    } else {
-      try database.setSetting("subtitles.language", value.rawValue)
-    }
+    try database.setSetting("subtitles.language", value.rawValue)
     subtitleLanguage = value
   }
 
@@ -247,7 +236,7 @@ public final class ReaderStore {
   /// Translates subtitles into the given target language (or the active one),
   /// by the ids of the lines.
   public func translate(_ lines: [SubtitleLine], to language: SubtitleLanguage? = nil) async throws -> [String: String] {
-    let target = (language ?? subtitleLanguage).resolved(preferredLanguages: preferredLanguages())
+    let target = language ?? effectiveSubtitleLanguage
     return try await fetcher.translate(lines, with: ai, to: target)
   }
 
