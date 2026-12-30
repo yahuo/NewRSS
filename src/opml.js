@@ -122,7 +122,7 @@ const parseSubscriptionsOpml = (xml) => {
   return entries;
 };
 
-const renderSubscriptionsOpml = (subscriptions = []) => {
+const renderSubscriptionsOpml = (subscriptions = [], folders = []) => {
   const ungrouped = [];
   const grouped = new Map();
 
@@ -136,6 +136,22 @@ const renderSubscriptionsOpml = (subscriptions = []) => {
       grouped.set(folder, []);
     }
     grouped.get(folder).push(subscription);
+  }
+
+  const orderedFolders = [];
+  const seenFolders = new Set();
+  for (const folder of Array.isArray(folders) ? folders : []) {
+    const name = String(folder || '');
+    if (name && grouped.has(name) && !seenFolders.has(name)) {
+      seenFolders.add(name);
+      orderedFolders.push(name);
+    }
+  }
+  for (const folder of grouped.keys()) {
+    if (!seenFolders.has(folder)) {
+      seenFolders.add(folder);
+      orderedFolders.push(folder);
+    }
   }
 
   const formatOutline = (subscription, indent) => {
@@ -157,7 +173,8 @@ const renderSubscriptionsOpml = (subscriptions = []) => {
     lines.push(formatOutline(subscription, '    '));
   }
 
-  for (const [folder, items] of grouped.entries()) {
+  for (const folder of orderedFolders) {
+    const items = grouped.get(folder);
     const escapedFolder = escapeXml(folder);
     lines.push(`    <outline text="${escapedFolder}" title="${escapedFolder}">`);
     for (const subscription of items) {

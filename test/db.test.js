@@ -208,13 +208,72 @@ test('database migrates legacy feeds and entries without deleting their data', (
     db.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'subscriptions'`).get().name,
     'subscriptions'
   );
+  assert.equal(
+    db.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'subscription_folder_orders'`).get().name,
+    'subscription_folder_orders'
+  );
   const added = db.addSubscriptions([
     { url: 'https://example.com/sub.xml', title: 'Sub', folder: 'AI / ML' },
   ]);
   assert.equal(added.added, 1);
+  assert.deepEqual(added.folders, ['AI / ML']);
   assert.deepEqual(db.listSubscriptions(), [
     { url: 'https://example.com/sub.xml', title: 'Sub', folder: 'AI / ML' },
   ]);
+});
+
+test('legacy database with subscriptions table upgrades without altering subscriptions schema', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'newrss-db-legacy-subs-'));
+  const dbPath = path.join(directory, 'legacy-subs.db');
+  const legacy = new DatabaseSync(dbPath);
+  legacy.exec(`
+    CREATE TABLE subscriptions (
+      url TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      folder TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO subscriptions (url, title, folder, created_at, updated_at) VALUES
+      ('https://example.com/1.xml', 'One', '新闻', '2026-07-20T00:00:00.000Z', '2026-07-20T00:00:00.000Z'),
+      ('https://example.com/2.xml', 'Two', '科技', '2026-07-20T00:01:00.000Z', '2026-07-20T00:01:00.000Z');
+  `);
+  legacy.close();
+
+  const db = new Database(dbPath);
+  t.after(() => {
+    db.db.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const subColumns = db.db.prepare('PRAGMA table_info(subscriptions)').all().map((column) => column.name);
+  assert.deepEqual(subColumns, ['url', 'title', 'folder', 'created_at', 'updated_at']);
+  assert.deepEqual(db.listSubscriptionFolders(), ['科技', '新闻']);
+
+  const saved = db.setSubscriptionFolderOrder(['新闻', '科技']);
+  assert.deepEqual(saved.folders, ['新闻', '科技']);
+});
+
+test('subscription folder order survives database reopen', (t) => {
+  const fixture = createFixture(t);
+  let db = fixture.db;
+
+  db.addSubscriptions([
+    { url: 'https://example.com/1.xml', title: 'One', folder: 'Alpha' },
+    { url: 'https://example.com/2.xml', title: 'Two', folder: 'Beta' },
+    { url: 'https://example.com/3.xml', title: 'Three', folder: 'Gamma' },
+  ]);
+  assert.deepEqual(db.listSubscriptionFolders(), ['Alpha', 'Beta', 'Gamma']);
+
+  db.setSubscriptionFolderOrder(['Gamma', 'Alpha', 'Beta']);
+  db = fixture.reopen();
+  assert.deepEqual(db.listSubscriptionFolders(), ['Gamma', 'Alpha', 'Beta']);
+
+  db.addSubscriptions([
+    { url: 'https://example.com/4.xml', title: 'Four', folder: '00-FirstByName' },
+  ]);
+  db = fixture.reopen();
+  assert.deepEqual(db.listSubscriptionFolders(), ['Gamma', 'Alpha', 'Beta', '00-FirstByName']);
 });
 
 test('subscriptions preserve insertion order, slash folder names, and survive reopen untouched', (t) => {

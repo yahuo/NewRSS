@@ -5,6 +5,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { normalizeFolderPath, normalizeWhitespace } = require('./utils');
 
 const READ_LATER_JOB_STATUSES = new Set(['queued', 'running', 'done', 'failed']);
+const SUBSCRIPTION_FOLDER_COLLATOR = new Intl.Collator('zh-CN', { numeric: true });
 const READ_LATER_JOB_PATCH_FIELDS = new Map([
   ['status', 'status'],
   ['resultJson', 'result_json'],
@@ -87,6 +88,11 @@ class Database {
         folder TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS subscription_folder_orders (
+        folder TEXT PRIMARY KEY,
+        position INTEGER NOT NULL
       );
     `);
 
@@ -403,6 +409,32 @@ class Database {
       ORDER BY created_at ASC, rowid ASC
     `);
 
+    this.listDistinctSubscriptionFoldersStmt = this.db.prepare(`
+      SELECT DISTINCT folder
+      FROM subscriptions
+      WHERE folder <> ''
+    `);
+
+    this.listSubscriptionUrlFoldersStmt = this.db.prepare(`
+      SELECT url, folder
+      FROM subscriptions
+    `);
+
+    this.listSavedSubscriptionFolderOrdersStmt = this.db.prepare(`
+      SELECT folder
+      FROM subscription_folder_orders
+      ORDER BY position ASC, folder ASC
+    `);
+
+    this.clearSubscriptionFolderOrdersStmt = this.db.prepare(`
+      DELETE FROM subscription_folder_orders
+    `);
+
+    this.insertSubscriptionFolderOrderStmt = this.db.prepare(`
+      INSERT INTO subscription_folder_orders (folder, position)
+      VALUES (?, ?)
+    `);
+
     this.insertSubscriptionIfMissingStmt = this.db.prepare(`
       INSERT INTO subscriptions (url, title, folder, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?)
@@ -603,9 +635,90 @@ class Database {
     }));
   }
 
+  listSubscriptionFolders(subscriptions = null) {
+    const existingSet = new Set();
+    if (Array.isArray(subscriptions)) {
+      for (const item of subscriptions) {
+        if (item.folder) {
+          existingSet.add(item.folder);
+        }
+      }
+    } else {
+      for (const row of this.listDistinctSubscriptionFoldersStmt.all()) {
+        if (row.folder) {
+          existingSet.add(row.folder);
+        }
+      }
+    }
+    if (!existingSet.size) {
+      return [];
+    }
+
+    const savedOrder = this.listSavedSubscriptionFolderOrders();
+    if (!savedOrder.length) {
+      return Array.from(existingSet).sort(compareSubscriptionFolderNames);
+    }
+
+    const ordered = [];
+    const included = new Set();
+    for (const folder of savedOrder) {
+      if (existingSet.has(folder) && !included.has(folder)) {
+        included.add(folder);
+        ordered.push(folder);
+      }
+    }
+
+    const missing = [];
+    for (const folder of existingSet) {
+      if (!included.has(folder)) {
+        missing.push(folder);
+      }
+    }
+    if (missing.length) {
+      missing.sort(compareSubscriptionFolderNames);
+      ordered.push(...missing);
+    }
+
+    return ordered;
+  }
+
+  setSubscriptionFolderOrder(requestedFolders) {
+    return this.transaction(() => {
+      const subscriptions = this.listSubscriptions();
+      const currentFolders = this.listSubscriptionFolders(subscriptions);
+      const currentSet = new Set(currentFolders);
+      const nextOrder = [];
+      const included = new Set();
+
+      for (const folder of requestedFolders) {
+        if (currentSet.has(folder) && !included.has(folder)) {
+          included.add(folder);
+          nextOrder.push(folder);
+        }
+      }
+      for (const folder of currentFolders) {
+        if (!included.has(folder)) {
+          included.add(folder);
+          nextOrder.push(folder);
+        }
+      }
+
+      this.replaceSubscriptionFolderOrder(nextOrder);
+      return {
+        folders: nextOrder,
+        subscriptions,
+      };
+    });
+  }
+
   addSubscriptions(items, now = new Date().toISOString()) {
     return this.transaction(() => {
+      const savedOrder = this.listSavedSubscriptionFolderOrders();
+      const hasSavedOrder = savedOrder.length > 0;
       let added = 0;
+      const addedFolders = [];
+      const seenAddedFolders = new Set();
+
       for (const item of items) {
         const result = this.insertSubscriptionIfMissingStmt.run(
           item.url,
@@ -614,17 +727,60 @@ class Database {
           now,
           now
         );
-        added += Number(result.changes || 0);
+        const changes = Number(result.changes || 0);
+        added += changes;
+        if (changes > 0 && hasSavedOrder && item.folder && !seenAddedFolders.has(item.folder)) {
+          seenAddedFolders.add(item.folder);
+          addedFolders.push(item.folder);
+        }
       }
+
+      const subscriptions = this.listSubscriptions();
+      if (hasSavedOrder && added > 0) {
+        const existingFolders = collectSubscriptionFoldersSet(subscriptions);
+        const nextOrder = [];
+        const included = new Set();
+        for (const folder of savedOrder) {
+          if (existingFolders.has(folder) && !included.has(folder)) {
+            included.add(folder);
+            nextOrder.push(folder);
+          }
+        }
+        for (const folder of addedFolders) {
+          if (existingFolders.has(folder) && !included.has(folder)) {
+            included.add(folder);
+            nextOrder.push(folder);
+          }
+        }
+        const remaining = [];
+        for (const folder of existingFolders) {
+          if (!included.has(folder)) {
+            remaining.push(folder);
+          }
+        }
+        if (remaining.length) {
+          remaining.sort(compareSubscriptionFolderNames);
+          nextOrder.push(...remaining);
+        }
+        if (!arraysEqual(savedOrder, nextOrder)) {
+          this.replaceSubscriptionFolderOrder(nextOrder);
+        }
+      }
+
       return {
         added,
-        subscriptions: this.listSubscriptions(),
+        subscriptions,
+        folders: this.listSubscriptionFolders(subscriptions),
       };
     });
   }
 
   updateSubscriptions(items, now = new Date().toISOString()) {
     return this.transaction(() => {
+      const savedOrder = this.listSavedSubscriptionFolderOrders();
+      const hasSavedOrder = savedOrder.length > 0;
+      const beforeByUrl = hasSavedOrder ? this.getSubscriptionFoldersByUrl() : null;
+
       const updatedUrls = new Set();
       for (const item of items) {
         const result = this.updateSubscriptionStmt.run(
@@ -637,9 +793,21 @@ class Database {
           updatedUrls.add(item.url);
         }
       }
+
+      const subscriptions = this.listSubscriptions();
+      if (hasSavedOrder && updatedUrls.size > 0) {
+        this.reconcileSubscriptionFolderOrderAfterUpdate({
+          savedOrder,
+          beforeByUrl,
+          subscriptions,
+          items,
+        });
+      }
+
       return {
         updated: updatedUrls.size,
-        subscriptions: this.listSubscriptions(),
+        subscriptions,
+        folders: this.listSubscriptionFolders(subscriptions),
       };
     });
   }
@@ -647,11 +815,141 @@ class Database {
   deleteSubscription(url) {
     return this.transaction(() => {
       const result = this.deleteSubscriptionStmt.run(url);
+      const deleted = Number(result.changes || 0);
+      const subscriptions = this.listSubscriptions();
+      if (deleted > 0) {
+        const savedOrder = this.listSavedSubscriptionFolderOrders();
+        if (savedOrder.length > 0) {
+          const existingFolders = collectSubscriptionFoldersSet(subscriptions);
+          const nextOrder = savedOrder.filter((folder) => existingFolders.has(folder));
+          if (nextOrder.length !== savedOrder.length) {
+            this.replaceSubscriptionFolderOrder(nextOrder);
+          }
+        }
+      }
       return {
-        deleted: Number(result.changes || 0),
-        subscriptions: this.listSubscriptions(),
+        deleted,
+        subscriptions,
+        folders: this.listSubscriptionFolders(subscriptions),
       };
     });
+  }
+
+  listSavedSubscriptionFolderOrders() {
+    return this.listSavedSubscriptionFolderOrdersStmt.all().map((row) => row.folder);
+  }
+
+  getSubscriptionFoldersByUrl() {
+    const map = new Map();
+    for (const row of this.listSubscriptionUrlFoldersStmt.all()) {
+      map.set(row.url, row.folder || '');
+    }
+    return map;
+  }
+
+  replaceSubscriptionFolderOrder(folders) {
+    this.clearSubscriptionFolderOrdersStmt.run();
+    for (let position = 0; position < folders.length; position += 1) {
+      this.insertSubscriptionFolderOrderStmt.run(folders[position], position);
+    }
+  }
+
+  reconcileSubscriptionFolderOrderAfterUpdate({ savedOrder, beforeByUrl, subscriptions, items }) {
+    const beforeFolders = new Set();
+    for (const folder of beforeByUrl.values()) {
+      if (folder) {
+        beforeFolders.add(folder);
+      }
+    }
+
+    const afterFolders = new Set();
+    const afterByUrl = new Map();
+    const sourcesByNewFolder = new Map();
+    for (const sub of subscriptions) {
+      afterByUrl.set(sub.url, sub.folder);
+      if (!sub.folder) {
+        continue;
+      }
+      afterFolders.add(sub.folder);
+      if (!beforeFolders.has(sub.folder)) {
+        if (!sourcesByNewFolder.has(sub.folder)) {
+          sourcesByNewFolder.set(sub.folder, new Set());
+        }
+        sourcesByNewFolder.get(sub.folder).add(beforeByUrl.get(sub.url) || '');
+      }
+    }
+
+    const savedOrderSet = new Set(savedOrder);
+    const claimantsByOldFolder = new Map();
+    for (const [newFolder, sources] of sourcesByNewFolder.entries()) {
+      if (sources.size !== 1) {
+        continue;
+      }
+      const [oldFolder] = sources;
+      if (!oldFolder || afterFolders.has(oldFolder) || !savedOrderSet.has(oldFolder)) {
+        continue;
+      }
+      if (!claimantsByOldFolder.has(oldFolder)) {
+        claimantsByOldFolder.set(oldFolder, []);
+      }
+      claimantsByOldFolder.get(oldFolder).push(newFolder);
+    }
+
+    const replacements = new Map();
+    const replacedNewFolders = new Set();
+    for (const [oldFolder, claimants] of claimantsByOldFolder.entries()) {
+      if (claimants.length === 1) {
+        replacements.set(oldFolder, claimants[0]);
+        replacedNewFolders.add(claimants[0]);
+      }
+    }
+
+    const newFoldersInRequestOrder = [];
+    const seenNewFolders = new Set();
+    for (const item of items) {
+      const folder = item.folder;
+      if (
+        folder
+        && !beforeFolders.has(folder)
+        && afterFolders.has(folder)
+        && !replacedNewFolders.has(folder)
+        && afterByUrl.get(item.url) === folder
+        && !seenNewFolders.has(folder)
+      ) {
+        seenNewFolders.add(folder);
+        newFoldersInRequestOrder.push(folder);
+      }
+    }
+
+    const nextOrder = [];
+    const included = new Set();
+    for (const folder of savedOrder) {
+      const candidate = replacements.has(folder) ? replacements.get(folder) : folder;
+      if (afterFolders.has(candidate) && !included.has(candidate)) {
+        included.add(candidate);
+        nextOrder.push(candidate);
+      }
+    }
+    for (const folder of newFoldersInRequestOrder) {
+      if (!included.has(folder)) {
+        included.add(folder);
+        nextOrder.push(folder);
+      }
+    }
+    const remaining = [];
+    for (const folder of afterFolders) {
+      if (!included.has(folder)) {
+        remaining.push(folder);
+      }
+    }
+    if (remaining.length) {
+      remaining.sort(compareSubscriptionFolderNames);
+      nextOrder.push(...remaining);
+    }
+
+    if (!arraysEqual(savedOrder, nextOrder)) {
+      this.replaceSubscriptionFolderOrder(nextOrder);
+    }
   }
 
   upsertEntry(entry) {
@@ -974,4 +1272,34 @@ function buildEntrySearchText(entry) {
     entry.source_title || '',
     entry.source_url || '',
   ].join(' ')).toLowerCase();
+}
+
+function compareSubscriptionFolderNames(a, b) {
+  const diff = SUBSCRIPTION_FOLDER_COLLATOR.compare(a, b);
+  if (diff !== 0) {
+    return diff;
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function collectSubscriptionFoldersSet(subscriptions) {
+  const folders = new Set();
+  for (const item of subscriptions) {
+    if (item.folder) {
+      folders.add(item.folder);
+    }
+  }
+  return folders;
+}
+
+function arraysEqual(left, right) {
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) {
+      return false;
+    }
+  }
+  return true;
 }

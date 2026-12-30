@@ -840,13 +840,75 @@ test('hosted subscriptions OPML import rejects files over 2 MiB before uploading
   assert.equal(requests.includes('/api/subscriptions/import'), false);
 });
 
-function createAdminDom({ feeds, folders = [], subscriptions = [], fetch, confirm = () => false }) {
+test('hosted subscriptions follow server folder order initially, during search, and after OPML import', async () => {
+  const dom = createAdminDom({
+    feeds: [],
+    subscriptions: [
+      { url: 'https://example.com/a.xml', title: 'Alpha Feed', folder: 'Alpha' },
+      { url: 'https://example.com/u.xml', title: 'Uncat Feed', folder: '' },
+      { url: 'https://example.com/t.xml', title: 'Tech Feed', folder: '科技' },
+      { url: 'https://example.com/n.xml', title: 'News Feed', folder: '新闻' },
+    ],
+    subscriptionFolders: ['新闻', 'Alpha', '科技'],
+    fetch: async (url) => {
+      if (String(url).startsWith('/api/read-later/items?')) {
+        return jsonResponse({ items: [], total: 0, limit: 20, offset: 0 });
+      }
+      if (url === '/api/subscriptions/import') {
+        return jsonResponse({
+          ok: true,
+          added: 1,
+          total: 1,
+          folders: ['新闻', 'Alpha', '科技', '播客'],
+          subscriptions: [
+            { url: 'https://example.com/a.xml', title: 'Alpha Feed', folder: 'Alpha' },
+            { url: 'https://example.com/u.xml', title: 'Uncat Feed', folder: '' },
+            { url: 'https://example.com/t.xml', title: 'Tech Feed', folder: '科技' },
+            { url: 'https://example.com/n.xml', title: 'News Feed', folder: '新闻' },
+            { url: 'https://example.com/p.xml', title: 'Podcast Feed', folder: '播客' },
+          ],
+        });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    },
+  });
+
+  const { document } = dom.window;
+  const subRoot = document.getElementById('subscriptions-root');
+  const getFolderNames = () =>
+    Array.from(subRoot.querySelectorAll('details.folder')).map((folder) => folder.dataset.folder);
+
+  assert.deepEqual(getFolderNames(), ['未分类', '新闻', 'Alpha', '科技']);
+
+  // Filtering preserves server folder order.
+  const search = subRoot.querySelector('[data-role="subscription-search"]');
+  search.value = 'Feed';
+  search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  assert.deepEqual(getFolderNames(), ['未分类', '新闻', 'Alpha', '科技']);
+  search.value = '';
+  search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+
+  // Importing OPML updates groups using the returned folders order.
+  const form = document.getElementById('subscriptions-opml-form');
+  const file = new dom.window.File(
+    ['<opml version="2.0"><body><outline text="播客"><outline type="rss" text="Podcast Feed" xmlUrl="https://example.com/p.xml" /></outline></body></opml>'],
+    'podcast.opml'
+  );
+  installOpmlFormData(dom.window, file);
+  form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+
+  await waitFor(() => document.getElementById('subscriptions-count').textContent.trim() === '5 条');
+  assert.deepEqual(getFolderNames(), ['未分类', '新闻', 'Alpha', '科技', '播客']);
+});
+
+function createAdminDom({ feeds, folders = [], subscriptions = [], subscriptionFolders = [], fetch, confirm = () => false }) {
   return new JSDOM(renderAdminPage({
     feeds,
     folders,
     baseUrl: 'http://localhost:8787',
     readLaterFeedName: 'read-later',
     subscriptions,
+    subscriptionFolders,
   }), {
     runScripts: 'dangerously',
     url: 'http://localhost:8787/admin',
