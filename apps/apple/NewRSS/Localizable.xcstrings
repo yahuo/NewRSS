@@ -1443,22 +1443,6 @@
         }
       }
     },
-    "跟随系统（%@）" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Follow System (%@)"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "跟随系统（%@）"
-          }
-        }
-      }
-    },
     "还没有收藏" : {
       "extractionState" : "stale",
       "localizations" : {

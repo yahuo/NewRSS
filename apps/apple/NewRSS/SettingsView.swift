@@ -18,7 +18,7 @@ struct SettingsView: View {
   @State private var isTryingAI = false
   @State private var aiError: String?
   @State private var models: [String] = []
-  @State private var subtitleLanguage: SubtitleLanguage = .system
+  @State private var subtitleLanguage: SubtitleLanguage?
   @State private var bilingual = false
   @State private var languageError: String?
   @FocusState private var editing: Field?
@@ -124,10 +124,14 @@ struct SettingsView: View {
         .labeledContentStyle(OneLine())
       #endif
       Section {
-        Picker("目标语言", selection: $subtitleLanguage) {
-          Text(AppStrings.string("跟随系统（\(store.systemSubtitleLanguage.nativeName)）", locale: locale))
-            .tag(SubtitleLanguage.system)
-          ForEach(SubtitleLanguage.supported) { language in
+        Picker(
+          "目标语言",
+          selection: Binding(
+            get: { subtitleLanguage ?? store.effectiveSubtitleLanguage },
+            set: { if $0 != (subtitleLanguage ?? store.effectiveSubtitleLanguage) { subtitleLanguage = $0 } }
+          )
+        ) {
+          ForEach(SubtitleLanguage.allCases) { language in
             Text(verbatim: language.nativeName).tag(language)
           }
         }
@@ -222,7 +226,9 @@ struct SettingsView: View {
   private func finish() {
     Task {
       do {
-        if subtitleLanguage != store.subtitleLanguage { try store.setSubtitleLanguage(subtitleLanguage) }
+        if let subtitleLanguage, subtitleLanguage != store.subtitleLanguage {
+          try store.setSubtitleLanguage(subtitleLanguage)
+        }
         if bilingual != store.bilingual { try store.setBilingual(bilingual) }
       } catch {
         aiError = store.localizedDescription(for: error)

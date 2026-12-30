@@ -73,7 +73,7 @@ private enum Subtitles {
   static let handler = "translate"
 
   static func scripts(bilingual: Bool, targetLanguage: SubtitleLanguage, locale: Locale) -> [WKUserScript] {
-    let code = targetLanguage.resolved().rawValue
+    let code = targetLanguage.rawValue
     let failureFormat = AppStrings.string("字幕翻译失败：{error}，点击重试", locale: locale)
     let encodedCode = jsonString(code)
     let encodedFailure = jsonString(failureFormat)
@@ -190,7 +190,6 @@ private struct WebView: PlatformViewRepresentable {
       let targetLanguage =
         (payload?["language"] as? String)
         .flatMap(SubtitleLanguage.init(rawValue:))
-        .flatMap { $0 == .system ? nil : $0 }
         ?? loadedSubtitleLanguage ?? store.effectiveSubtitleLanguage
       do {
         return (try await store.translate(lines, to: targetLanguage), nil)
