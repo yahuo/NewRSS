@@ -1,5 +1,4 @@
-const ECONOMIST_USER_AGENT =
-  'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.6533.103 Mobile Safari/537.36 Liskov';
+const ECONOMIST_MIRROR_PREFIX = 'https://freedium-mirror.cfd/';
 const NYTIMES_USER_AGENT = 'Mozilla/5.0 (compatible; Google-InspectionTool/1.0)';
 const HYPEBEAST_RSS_FOOTER_PATTERN = /\bread more at hypebeast\s*$/i;
 
@@ -68,12 +67,28 @@ const removeNewYorkTimesAds = (document) => {
   });
 };
 
+const buildEconomistMirrorUrl = (url) => `${ECONOMIST_MIRROR_PREFIX}${new URL(url).toString()}`;
+
+const validateEconomistMirrorDocument = (document) => {
+  const errorCard = document.querySelector('.error-card');
+  if (!errorCard || document.querySelector('article')) {
+    return;
+  }
+
+  const message =
+    errorCard.querySelector('.error-message')?.textContent?.trim() ||
+    errorCard.querySelector('.error-title')?.textContent?.trim() ||
+    'mirror returned an error page';
+  throw new Error(`economist mirror failed: ${message}`);
+};
+
 const ARTICLE_STRATEGIES = [
   {
     name: 'economist',
     domain: 'economist.com',
     preferPage: true,
-    userAgent: ECONOMIST_USER_AGENT,
+    resolveFetchUrl: buildEconomistMirrorUrl,
+    prepareDocument: validateEconomistMirrorDocument,
   },
   {
     name: 'new-yorker',
@@ -113,7 +128,7 @@ const getArticleStrategy = (url) => {
 };
 
 module.exports = {
-  ECONOMIST_USER_AGENT,
+  ECONOMIST_MIRROR_PREFIX,
   NYTIMES_USER_AGENT,
   getArticleStrategy,
   isNewYorkTimesLiveUrl,

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { JSDOM } = require('jsdom');
 
 const {
-  ECONOMIST_USER_AGENT,
+  ECONOMIST_MIRROR_PREFIX,
   NYTIMES_USER_AGENT,
   getArticleStrategy,
 } = require('../src/article-strategies');
@@ -12,6 +12,7 @@ const TEST_ALLOWED_HOSTS = [
   'www.newyorker.com',
   'foreignpolicy.com',
   'www.economist.com',
+  'freedium-mirror.cfd',
   'www.nytimes.com',
   'hypebeast.com',
   'example.com',
@@ -144,15 +145,17 @@ test('Foreign Policy document preparation removes duplicated preview before Read
   }
 });
 
-test('Economist strategy bypasses a long RSS teaser and uses its request user agent', async () => {
+test('Economist strategy bypasses a long RSS teaser, fetches through freedium-mirror, and does not leak Economist cookies', async () => {
   const originalFetch = global.fetch;
+  let requestedUrl;
   let requestHeaders;
-  global.fetch = async (_url, options) => {
+  global.fetch = async (url, options) => {
+    requestedUrl = String(url);
     requestHeaders = new Headers(options.headers);
     return new Response(`
       <!doctype html>
       <html>
-        <head><title>Fetched Economist article</title></head>
+        <head><title>Fetched Economist article - Freedium</title></head>
         <body>
           <article>
             <h1>Fetched Economist article</h1>
@@ -164,22 +167,67 @@ test('Economist strategy bypasses a long RSS teaser and uses its request user ag
     `, { status: 200 });
   };
 
+  const articleUrl = 'https://www.economist.com/united-states/2026/12/29/the-thorny-politics-of-americas-strike-on-cuba';
+
   try {
     const result = await resolveArticleContent(
       {
-        link: 'https://www.economist.com/united-states/test',
+        link: articleUrl,
         content: `<p>${'Long RSS teaser. '.repeat(30)}</p>`,
       },
       {
         timeoutMs: 5_000,
         userAgent: 'NewRSS default user agent',
+        articleCookieDomain: 'economist.com',
+        articleCookieHeader: 'ec_session=secret',
         allowedHosts: TEST_ALLOWED_HOSTS,
       }
     );
 
     assert.equal(result.source, 'readability');
-    assert.equal(requestHeaders.get('user-agent'), ECONOMIST_USER_AGENT);
+    assert.equal(requestedUrl, `${ECONOMIST_MIRROR_PREFIX}${articleUrl}`);
+    assert.equal(requestHeaders.get('user-agent'), 'NewRSS default user agent');
+    assert.equal(requestHeaders.get('cookie'), null);
     assert.match(result.html, /Second fetched paragraph/);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('Economist strategy rejects a 200 Freedium error page instead of saving fallback shell content', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async () => new Response(`
+    <!doctype html>
+    <html>
+      <head><title>Freedium - Freedium</title></head>
+      <body>
+        <main>
+          <div class="error-card">
+            <h1 class="error-title">Site not supported.</h1>
+            <p class="error-message">no renderable body</p>
+            <div class="fallback-card">
+              <p>A preserved snapshot of this article may already be available:</p>
+            </div>
+          </div>
+        </main>
+      </body>
+    </html>
+  `, { status: 200 });
+
+  try {
+    await assert.rejects(
+      () => resolveArticleContent(
+        {
+          link: 'https://www.economist.com/united-states/2026/12/29/non-existent',
+        },
+        {
+          timeoutMs: 5_000,
+          userAgent: 'NewRSS default user agent',
+          allowedHosts: TEST_ALLOWED_HOSTS,
+        }
+      ),
+      /economist mirror failed: no renderable body/
+    );
   } finally {
     global.fetch = originalFetch;
   }
