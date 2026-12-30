@@ -13,6 +13,9 @@ function load() {
 }
 // The hook in a page whose player offers the given captions: what it switches to and hands over.
 async function hook(captionTracks, ...urls) {
+  return hookWithLanguage(undefined, captionTracks, ...urls);
+}
+async function hookWithLanguage(targetLanguage, captionTracks, ...urls) {
   const switched = [], handed = [];
   const player = {
     getPlayerResponse: () => ({ captions: { playerCaptionsTracklistRenderer: { captionTracks } } }),
@@ -22,8 +25,10 @@ async function hook(captionTracks, ...urls) {
     URL, location: new URL(href), XMLHttpRequest: class { open() {} send() {} }, document: { querySelector: () => player },
     fetch: async () => new Response('{}'), postMessage: (message) => handed.push(new URL(message.url).searchParams.get('lang')),
   };
+  if (targetLanguage !== undefined) context.__newrssSubtitleLang = targetLanguage;
   context.window = context;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../apps/apple/NewRSS/Subtitles/SubtitleHook.js'), 'utf8'), context);
+  assert.equal(Object.hasOwn(context, '__newrssSubtitleLang'), false);
   for (const url of urls) {
     await context.fetch(url);
     await new Promise((resolve) => setImmediate(resolve));
@@ -232,4 +237,96 @@ test('drops only trailing pause marks from translation lines', () => {
   assert.equal(tidy('“走吧。”他说，'), '“走吧。”他说');
   assert.equal(tidy('售价 1,000 美元。'), '售价 1,000 美元');
   assert.equal(tidy('。'), '');
+  // Non-Chinese targets keep their own punctuation.
+  assert.equal(tidy('Hello, world.', 'en'), 'Hello, world.');
+  assert.equal(tidy('Привет, мир.', 'ru'), 'Привет, мир.');
+});
+
+test('target language controls same-language skipping and Han sentence translation', () => {
+  const yt = load();
+  const text = JSON.stringify({ events: [{ tStartMs: 0, dDurationMs: 2000, segs: [{ utf8: '你好世界。' }] }] });
+  const enText = JSON.stringify({ events: [{ tStartMs: 0, dDurationMs: 2000, segs: [{ utf8: 'Hello world.' }] }] });
+  const cap = (url, body, lang) => yt.capture({ source: 'newrss-captions', url, text: body }, href, lang);
+
+  // Chinese captions with English or Japanese target must be translated.
+  const zhForEn = cap('/api/timedtext?v=abc&lang=zh-CN', text, 'en');
+  assert.equal(zhForEn.sentences.length, 1);
+  assert.deepEqual(plain(yt.nextBatches(zhForEn.sentences, new Map(), 0, 1, 'en')), [['你好世界。']]);
+  const zhForJa = cap('/api/timedtext?v=abc&lang=zh-CN', text, 'ja');
+  assert.deepEqual(plain(yt.nextBatches(zhForJa.sentences, new Map(), 0, 1, 'ja')), [['你好世界。']]);
+
+  // Same primary language is shown as-is without translation.
+  assert.equal(cap('/api/timedtext?v=abc&lang=en-US', enText, 'en').sentences.length, 0);
+  assert.equal(cap('/api/timedtext?v=abc&lang=zh-TW', text, 'zh-Hans').sentences.length, 0);
+  assert.equal(cap('/api/timedtext?v=abc&lang=zh-Hans', text, 'zh-Hant').sentences.length, 0);
+  assert.equal(cap('/api/timedtext?v=abc&lang=pt-BR', enText, 'pt').sentences.length, 0);
+});
+
+test('long Latin, Cyrillic and Korean translations group by punctuation without losing spaces', () => {
+  const yt = load();
+  const en = 'As we can see right here, I have a clean pane listing all my spaces, and below that are all my agents, plus the conveniences I expect from tmux.';
+  const sentence = { start: 0, end: 8000 };
+  const cues = [
+    { start: 0, end: 2000 }, { start: 2000, end: 4000 },
+    { start: 4000, end: 6000 }, { start: 6000, end: 8000 },
+  ];
+  const enParts = [500, 2500, 4500, 6500].map((t) => yt.translationAt(en, sentence, cues.find((c) => c.start <= t && t < c.end), t, 'en'));
+  assert.equal(enParts.length, 4);
+  assert.ok(enParts.every((part) => part.length < en.length));
+  assert.equal(enParts.join(' '), en);
+  // Short sentence merges adjacent clauses with a space, never dropping spaces.
+  const short = { start: 0, end: 3000 };
+  const merged = yt.translationAt(en, short, short, 0, 'en');
+  assert.ok(!merged.includes(',I') && !merged.includes(',and') && !merged.includes(',plus'));
+  assert.ok(merged.includes(', I') || merged.includes(', and') || merged.includes(', plus'));
+  // Unpunctuated very long Latin text splits on word boundaries instead of showing all 200 chars at once.
+  const plainEn = 'word '.repeat(40).trim();
+  const plainStart = yt.translationAt(plainEn, { start: 0, end: 9000 }, { start: 0, end: 9000 }, 0, 'en');
+  const plainEnd = yt.translationAt(plainEn, { start: 0, end: 9000 }, { start: 0, end: 9000 }, 8500, 'en');
+  assert.ok(plainStart.length < plainEn.length && plainEnd.length < plainEn.length);
+  assert.ok(plainStart.includes(' '));
+
+  // Cyrillic and Korean also split cleanly and keep spaces when merging.
+  const ru = 'Как мы видим прямо здесь, у меня есть удобная панель со всеми пространствами, а ниже расположены все агенты, и это работает очень быстро.';
+  const ruParts = [500, 3000, 5500, 7500].map((t) => yt.translationAt(ru, sentence, cues.find((c) => c.start <= t && t < c.end), t, 'ru'));
+  assert.ok(new Set(ruParts).size >= 2);
+  assert.ok(ruParts.every((part) => !/,\S/.test(part)));
+
+  const ko = '여기에서 볼 수 있듯이, 모든 공간을 나열하는 깔끔한 창이 있고, 그 아래에는 모든 에이전트가 있으며, 편리하게 계속 사용할 수 있습니다.';
+  const koParts = [500, 3000, 5500, 7500].map((t) => yt.translationAt(ko, sentence, cues.find((c) => c.start <= t && t < c.end), t, 'ko'));
+  assert.ok(new Set(koParts).size >= 2);
+  assert.ok(koParts.every((part) => !/,\S/.test(part)));
+});
+
+test('hook chooses target language human captions first, respecting Chinese script variants', async () => {
+  const ar = { languageCode: 'ar' };
+  const en = { languageCode: 'en-GB' };
+  const zhHans = { languageCode: 'zh-Hans' };
+  const zhTw = { languageCode: 'zh-TW' };
+  const ja = { languageCode: 'ja' };
+  const ptBr = { languageCode: 'pt-BR' };
+  const asr = { languageCode: 'en', kind: 'asr' };
+  const url = (lang, more = '') => `/api/timedtext?v=abc&lang=${lang}${more}`;
+
+  // Traditional Chinese prefers zh-TW over zh-Hans, falling back to zh-Hans when zh-TW is absent.
+  assert.deepEqual((await hookWithLanguage('zh-Hant', [zhHans, zhTw, asr], url('zh-Hans'))).switched,
+    [{ languageCode: 'zh-TW', kind: '' }]);
+  assert.deepEqual((await hookWithLanguage('zh-Hant', [zhHans, en, asr], url('en-GB'))).switched,
+    [{ languageCode: 'zh-Hans', kind: '' }]);
+
+  // Japanese target prefers Japanese human track; without it, falls back to spoken language, not Chinese.
+  assert.deepEqual((await hookWithLanguage('ja', [zhHans, en, asr, ja], url('en-GB'))).switched,
+    [{ languageCode: 'ja', kind: '' }]);
+  assert.deepEqual((await hookWithLanguage('ja', [zhHans, en, asr], url('zh-Hans'))).switched,
+    [{ languageCode: 'en-GB', kind: '' }]);
+
+  // Portuguese matches regional variant pt-BR; English matches en-GB.
+  assert.deepEqual((await hookWithLanguage('pt', [zhHans, asr, ptBr], url('zh-Hans'))).switched,
+    [{ languageCode: 'pt-BR', kind: '' }]);
+  assert.deepEqual((await hookWithLanguage('en', [zhHans, en, asr], url('zh-Hans'))).switched,
+    [{ languageCode: 'en-GB', kind: '' }]);
+
+  // Invalid configured code falls back to simplified Chinese.
+  assert.deepEqual((await hookWithLanguage('xx', [zhTw, zhHans], url('zh-TW'))).switched,
+    [{ languageCode: 'zh-Hans', kind: '' }]);
 });

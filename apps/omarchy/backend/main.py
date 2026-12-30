@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import quote, urlsplit
 
 import article
+import languages
 import net
 import translation
 from feedparse import escape, export_opml, parse_date, valid_video_id
@@ -72,11 +73,13 @@ class Reader:
             server = self.store.setting("server")
             ai = self._ai()
             bilingual = self.store.setting("subtitles.bilingual") == "1"
+            subtitle_language = self._subtitle_language()
         for feed in feeds:
             feed["icon"] = self._icon_file(icons.get(feed["id"]))
         return {
             "feeds": feeds, "starred": starred, "server": server, "sync_error": self.sync_error, "ai": ai,
-            "bilingual": bilingual,
+            "bilingual": bilingual, "subtitle_language": subtitle_language,
+            "system_language": languages.system_language(), "subtitle_languages": languages.choices(),
         }
 
     def _icon_file(self, icon):
@@ -378,21 +381,42 @@ class Reader:
         base_url = str(request.get("base_url") or "").strip().rstrip("/")
         return {"models": translation.models(base_url, str(request.get("api_key") or "").strip())}
 
+    def _subtitle_language(self):
+        value = self.store.setting("subtitles.language")
+        return value if languages.is_supported(value) else ""
+
     def cmd_bilingual(self, request):
-        """Whether subtitles show the original line above the Chinese one."""
+        """Whether subtitles show the original line above the translated one."""
         value = bool(request.get("value"))
         with self.lock:
             self.store.set_setting("subtitles.bilingual", "1" if value else "")
         return {"bilingual": value}
 
+    def cmd_subtitle_language(self, request):
+        """Sets the target language for translated subtitles; empty follows the system."""
+        value = request.get("value")
+        if not isinstance(value, str) or (value != "" and not languages.is_supported(value)):
+            raise Failure("不支持的语言")
+        with self.lock:
+            self.store.set_setting("subtitles.language", value)
+        return {"subtitle_language": value}
+
     def cmd_translate(self, request):
-        """Chinese for sentences of a video's subtitles, by their ids."""
+        """Translations for sentences of a video's subtitles, by their ids."""
         with self.lock:
             ai = self._ai()
+            saved = self._subtitle_language()
         if not ai["base_url"]:
             raise Failure("还没有设置 AI 模型")
+        requested = request.get("language")
+        if requested is not None:
+            if not languages.is_supported(requested):
+                raise Failure("不支持的语言")
+            target = requested
+        else:
+            target = languages.resolve(saved)
         lines = [{"id": item["id"], "text": item["text"]} for item in request.get("items") or ()]
-        return {"translations": translation.translate(ai["base_url"], ai["api_key"], ai["model"], lines)}
+        return {"translations": translation.translate(ai["base_url"], ai["api_key"], ai["model"], lines, target)}
 
     # MARK: Subscriptions
 

@@ -71,8 +71,24 @@ Window {
     property bool refreshing: false
     // The service that translates subtitles; none without a base_url.
     property var ai: ({ base_url: "", api_key: "", model: "" })
-    // Whether subtitles show the original line above the Chinese one.
+    // Whether subtitles show the original line above the translated one.
     property bool bilingual: false
+    // Saved target language setting (empty follows the system), the resolved
+    // system language code, and the supported languages from the backend.
+    property string subtitleLanguage: ""
+    property string systemLanguage: "en"
+    property var subtitleLanguages: []
+    readonly property string resolvedSubtitleLanguage: subtitleLanguage || systemLanguage
+    readonly property var subtitleLanguageOptions: {
+      var systemLabel = "English"
+      var list = []
+      for (var i = 0; i < subtitleLanguages.length; i++) {
+        if (subtitleLanguages[i].code === systemLanguage) systemLabel = subtitleLanguages[i].name
+        list.push({ code: subtitleLanguages[i].code, label: subtitleLanguages[i].name })
+      }
+      list.unshift({ code: "", label: "跟随系统（" + systemLabel + "）" })
+      return list
+    }
 
     // What is shown.
     property var rows: []
@@ -223,9 +239,10 @@ Window {
 
     // Sentences of a video's subtitles, for its player: answered by
     // subtitlesTranslated with the number returned here.
-    function translateSubtitles(items) {
+    function translateSubtitles(items, language) {
       var request = lastRequest + 1
-      ask("translate", { items: items }, function(reply) {
+      var values = language ? { items: items, language: language } : { items: items }
+      ask("translate", values, function(reply) {
         subtitlesTranslated(request, reply.translations, "")
       }, function(error) {
         subtitlesTranslated(request, ({}), error)
@@ -249,6 +266,9 @@ Window {
         server = reply.server || ""
         ai = reply.ai
         bilingual = reply.bilingual
+        subtitleLanguage = reply.subtitle_language || ""
+        systemLanguage = reply.system_language || "en"
+        subtitleLanguages = reply.subtitle_languages || []
         showFeeds(reply.feeds)
       })
     }
@@ -791,6 +811,20 @@ Window {
       ask("bilingual", { value: value }, function(reply) { bilingual = reply.bilingual })
     }
 
+    function saveSubtitleLanguage(value) {
+      ask("subtitle_language", { value: value }, function(reply) { subtitleLanguage = reply.subtitle_language })
+    }
+
+    function stepSubtitleLanguage(delta) {
+      var options = subtitleLanguageOptions
+      var at = 0
+      for (var i = 0; i < options.length; i++) {
+        if (options[i].code === subtitleLanguage) { at = i; break }
+      }
+      var next = Math.max(0, Math.min(options.length - 1, at + delta))
+      if (next !== at) saveSubtitleLanguage(options[next].code)
+    }
+
     // MARK: Keys and pointer
 
     function toPane(next) {
@@ -1208,6 +1242,7 @@ Window {
           reader: root
           subtitles: root.ai.base_url !== ""
           bilingual: root.bilingual
+          subtitleLanguage: root.resolvedSubtitleLanguage
           onLinkActivated: function(url) { root.ask("open", { url: url }) }
           onPlayRequested: root.play(root.shown)
         }
@@ -1550,8 +1585,8 @@ Window {
                 width: parent.width
                 wrapMode: Text.Wrap
                 value: root.aiStatus ? root.aiStatus
-                  : !root.ai.base_url ? "填好后按 Enter 保存，看 YouTube 视频时自动显示中文字幕。模型可以从列出的里面选，按 ↓ 和 Enter。"
-                  : "看 YouTube 视频时自动显示中文字幕，用播放器的字幕按钮开关。改动后按 Enter 保存。"
+                  : !root.ai.base_url ? "填好后按 Enter 保存，看 YouTube 视频时自动翻译字幕。模型可以从列出的里面选，按 ↓ 和 Enter。"
+                  : "看 YouTube 视频时自动翻译字幕，用播放器的字幕按钮开关。改动后按 Enter 保存。"
                 font.pixelSize: Sizes.bodySmall
                 color: root.aiFailed ? theme.urgent : root.dim
               }
@@ -1559,7 +1594,56 @@ Window {
 
             SettingsPage {
               title: "字幕"
-              field: subtitleStyle
+              field: subtitleLanguagePick
+
+              FontText {
+                value: "目标语言"
+                font.pixelSize: Sizes.subtitle
+              }
+
+              // Saved as it is chosen.
+              Flow {
+                id: subtitleLanguagePick
+                width: parent.width
+                spacing: 6
+                Keys.onLeftPressed: root.stepSubtitleLanguage(-1)
+                Keys.onRightPressed: root.stepSubtitleLanguage(1)
+                Keys.onPressed: function(event) {
+                  if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
+                  if (event.text === "h") { root.stepSubtitleLanguage(-1); event.accepted = true }
+                  else if (event.text === "l") { root.stepSubtitleLanguage(1); event.accepted = true }
+                  else if (event.text === "j") { subtitleStyle.forceActiveFocus(); event.accepted = true }
+                }
+                KeyNavigation.down: subtitleStyle
+                KeyNavigation.tab: subtitleStyle
+
+                Repeater {
+                  model: root.subtitleLanguageOptions
+
+                  RowSurface {
+                    id: langOption
+                    required property var modelData
+
+                    width: langName.implicitWidth + 24
+                    height: Sizes.row
+                    current: langOption.modelData.code === root.subtitleLanguage
+                    border.width: current && subtitleLanguagePick.activeFocus ? 1 : 0
+                    border.color: theme.accent
+
+                    FontText {
+                      id: langName
+                      anchors.centerIn: parent
+                      value: langOption.modelData.label
+                      font.pixelSize: Sizes.subtitle
+                    }
+
+                    MouseArea {
+                      anchors.fill: parent
+                      onClicked: root.saveSubtitleLanguage(langOption.modelData.code)
+                    }
+                  }
+                }
+              }
 
               FontText {
                 value: "字幕样式"
@@ -1573,9 +1657,17 @@ Window {
                 Keys.onLeftPressed: root.saveBilingual(false)
                 Keys.onRightPressed: root.saveBilingual(true)
                 Keys.onSpacePressed: root.saveBilingual(!root.bilingual)
+                Keys.onPressed: function(event) {
+                  if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
+                  if (event.text === "h") { root.saveBilingual(false); event.accepted = true }
+                  else if (event.text === "l") { root.saveBilingual(true); event.accepted = true }
+                  else if (event.text === "k") { subtitleLanguagePick.forceActiveFocus(); event.accepted = true }
+                }
+                KeyNavigation.up: subtitleLanguagePick
+                KeyNavigation.backtab: subtitleLanguagePick
 
                 Repeater {
-                  model: ["仅中文", "中英双语"]
+                  model: ["仅译文", "双语"]
 
                   RowSurface {
                     id: style
@@ -1606,7 +1698,7 @@ Window {
               FontText {
                 width: parent.width
                 wrapMode: Text.Wrap
-                value: "翻译出来的视频字幕怎么显示，用 ← → 切换。选仅中文时，还没有译文的字幕先显示原文。"
+                value: "选择字幕翻译的目标语言和显示方式，用 ↑ ↓ 切换项目，← → 选择。选仅译文时，还没有译文的字幕先显示原文。"
                 font.pixelSize: Sizes.bodySmall
                 color: root.dim
               }

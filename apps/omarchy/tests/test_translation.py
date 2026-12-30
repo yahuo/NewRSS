@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 os.environ["no_proxy"] = "127.0.0.1"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
 
+import languages  # noqa: E402
 from main import Reader  # noqa: E402
 
 LINES = [{"id": "s1", "text": "Hello."}, {"id": "s2", "text": "Two\nlines"}, {"id": "s3", "text": "Bye."}]
@@ -102,6 +103,105 @@ class TranslationTests(unittest.TestCase):
         self.assertIs(self.ask("bilingual", value=False)["bilingual"], False)
         self.assertIs(self.ask("state")["bilingual"], False)
 
+    def test_system_language_parsing(self):
+        self.assertEqual(languages.system_language({"LANG": "zh_CN.UTF-8"}), "zh-Hans")
+        self.assertEqual(languages.system_language({"LANG": "zh_SG.UTF-8"}), "zh-Hans")
+        self.assertEqual(languages.system_language({"LANG": "zh_TW.UTF-8"}), "zh-Hant")
+        self.assertEqual(languages.system_language({"LANG": "zh_HK.UTF-8"}), "zh-Hant")
+        self.assertEqual(languages.system_language({"LANG": "zh_MO.UTF-8"}), "zh-Hant")
+        self.assertEqual(languages.system_language({"LANG": "zh_Hant_CN.UTF-8"}), "zh-Hant")
+        self.assertEqual(languages.system_language({"LANG": "en_US.UTF-8"}), "en")
+        self.assertEqual(languages.system_language({"LANG": "ja_JP.UTF-8"}), "ja")
+        self.assertEqual(languages.system_language({"LANG": "ko_KR.UTF-8"}), "ko")
+        self.assertEqual(languages.system_language({"LANG": "fr_FR.UTF-8"}), "fr")
+        self.assertEqual(languages.system_language({"LANG": "de_DE.UTF-8"}), "de")
+        self.assertEqual(languages.system_language({"LANG": "es_ES.UTF-8@euro"}), "es")
+        self.assertEqual(languages.system_language({"LANG": "pt_BR.UTF-8"}), "pt")
+        self.assertEqual(languages.system_language({"LANG": "ru_RU.UTF-8"}), "ru")
+        self.assertEqual(languages.system_language({"LANG": "sv_SE.UTF-8"}), "en")
+        self.assertEqual(languages.system_language({"LANG": "C"}), "en")
+        self.assertEqual(languages.system_language({"LANG": "C.UTF-8"}), "en")
+        self.assertEqual(languages.system_language({"LANG": "POSIX"}), "en")
+        self.assertEqual(languages.system_language({}), "en")
+        self.assertEqual(
+            languages.system_language({"LC_ALL": "ko_KR.UTF-8", "LC_MESSAGES": "ja_JP.UTF-8", "LANG": "zh_CN.UTF-8"}),
+            "ko",
+        )
+        self.assertEqual(
+            languages.system_language({"LC_MESSAGES": "ja_JP.UTF-8", "LANG": "zh_CN.UTF-8"}),
+            "ja",
+        )
+        self.assertEqual(
+            languages.system_language({"LANG": "zh_CN.UTF-8", "LANGUAGE": "sv_SE:fr_FR:de_DE"}),
+            "fr",
+        )
+        self.assertEqual(
+            languages.system_language({"LC_ALL": "C", "LANG": "zh_CN.UTF-8", "LANGUAGE": "ja_JP"}),
+            "en",
+        )
+        self.assertEqual(
+            languages.system_language({"LANG": "zh_CN.UTF-8", "LANGUAGE": "sv_SE:C:ja_JP"}),
+            "en",
+        )
+        self.assertEqual(languages.system_language({"LANGUAGE": "de_DE"}), "de")
+
+    def test_subtitle_language_setting_and_persistence(self):
+        # Default follows system without writing anything into the settings table.
+        state = self.ask("state")
+        self.assertEqual(state["subtitle_language"], "")
+        self.assertIn(state["system_language"], languages.NAMES)
+        row = self.reader.store.db.execute("SELECT value FROM settings WHERE key = 'subtitles.language'").fetchone()
+        self.assertIsNone(row)
+
+        # Invalid language codes are rejected without changing stored state.
+        for bad in ("xx", "zh", "en-US", "zh-CN", None, 123):
+            reply = self.ask("subtitle_language", value=bad)
+            self.assertFalse(reply["ok"])
+            self.assertEqual(reply["error"], "不支持的语言")
+        self.assertEqual(self.ask("state")["subtitle_language"], "")
+
+        # Valid selection persists across restarts.
+        self.assertEqual(self.ask("subtitle_language", value="ja")["subtitle_language"], "ja")
+        self.assertEqual(self.ask("state")["subtitle_language"], "ja")
+        reopened = Reader(
+            os.path.join(self.folder.name, "data"), os.path.join(self.folder.name, "cache"), "/usr/bin/true",
+            self.messages.append,
+        )
+        self.addCleanup(reopened.store.db.close)
+        reopened.handle({"id": 1, "cmd": "state"})
+        self.assertEqual(self.messages.pop()["subtitle_language"], "ja")
+
+        # Empty string switches back to following the system.
+        self.assertEqual(self.ask("subtitle_language", value="")["subtitle_language"], "")
+        self.assertEqual(self.ask("state")["subtitle_language"], "")
+
+    def test_system_language_changes_when_unset(self):
+        self.ask("ai", base_url=self.service.url, model="small")
+        saved_env = {k: os.environ.get(k) for k in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE")}
+        try:
+            for key in saved_env:
+                os.environ.pop(key, None)
+            os.environ["LANG"] = "zh_TW.UTF-8"
+            self.assertEqual(self.ask("state")["system_language"], "zh-Hant")
+            self.service.reply = '{"id":"s1","text":"你好。"}'
+            self.ask("translate", items=LINES[:1])
+            self.assertIn("繁體中文", self.service.requests[-1][2]["messages"][0]["content"])
+
+            os.environ["LANG"] = "en_US.UTF-8"
+            self.assertEqual(self.ask("state")["system_language"], "en")
+            self.service.reply = '{"id":"s1","text":"Hello."}'
+            self.ask("translate", items=LINES[:1])
+            self.assertIn("English", self.service.requests[-1][2]["messages"][0]["content"])
+
+            row = self.reader.store.db.execute("SELECT value FROM settings WHERE key = 'subtitles.language'").fetchone()
+            self.assertIsNone(row)
+        finally:
+            for key, value in saved_env.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
     def test_the_models_of_a_service(self):
         # Of the service as typed, which need not be the one that is saved.
         self.service.models = {"object": "list", "data": [{"id": "small"}, {"id": "large"}, {"id": "small"}]}
@@ -119,6 +219,7 @@ class TranslationTests(unittest.TestCase):
 
     def test_translating(self):
         self.ask("ai", base_url=self.service.url, api_key="secret", model="small")
+        self.ask("subtitle_language", value="zh-Hans")
         # A line each, the way the model is asked to answer. What it adds around them is left out.
         self.service.reply = "\n".join([
             "```json", '{"id":"s1","text":"你好。"}', '{"id":"s2","text":"两\\n行"}', '{"id":"s9","text":"多余"}',
@@ -130,7 +231,20 @@ class TranslationTests(unittest.TestCase):
         system, user = body["messages"]
         self.assertEqual((system["role"], user["role"]), ("system", "user"))
         self.assertIn("简体中文", system["content"])
+        self.assertNotIn("中文译文", system["content"])
         self.assertEqual(json.loads(user["content"]), LINES)
+        # Switching target language updates the prompt accordingly.
+        self.ask("subtitle_language", value="ja")
+        self.service.reply = '{"id":"s1","text":"こんにちは。"}'
+        self.assertEqual(self.ask("translate", items=LINES[:1])["translations"], {"s1": "こんにちは。"})
+        ja_prompt = self.service.requests[-1][2]["messages"][0]["content"]
+        self.assertIn("日本語", ja_prompt)
+        self.assertNotIn("简体中文", ja_prompt)
+        # Explicit language parameter is validated and honored.
+        self.service.reply = '{"id":"s1","text":"Bonjour."}'
+        self.assertEqual(self.ask("translate", items=LINES[:1], language="fr")["translations"], {"s1": "Bonjour."})
+        self.assertIn("Français", self.service.requests[-1][2]["messages"][0]["content"])
+        self.assertEqual(self.ask("translate", items=LINES[:1], language="invalid")["error"], "不支持的语言")
         # An array, on one line or on several.
         self.service.reply = '[{"id":"s1","text":"一"}, {"id":"s3","text":"三"}]'
         self.assertEqual(self.ask("translate", items=LINES)["translations"], {"s1": "一", "s3": "三"})
