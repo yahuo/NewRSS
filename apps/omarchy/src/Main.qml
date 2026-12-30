@@ -1425,7 +1425,7 @@ Window {
                     id: modelList
                     x: 1
                     y: 1
-                    width: parent.width - 2
+                    width: parent.width - (modelScroll.visible ? 10 : 2)
                     height: Math.min(count, 5) * Sizes.row
                     clip: true
                     model: aiModel.offered
@@ -1454,7 +1454,11 @@ Window {
                     }
                   }
 
-                  ScrollMark { view: modelList }
+                  ScrollMark {
+                    id: modelScroll
+                    view: modelList
+                    x: parent.width - width - 3
+                  }
                 }
               }
 
