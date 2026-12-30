@@ -275,7 +275,12 @@ public final class ReaderStore {
     guard saved[address] == nil, !saving.contains(address) else { return }
     let server = server
     saving.insert(address)
-    var failure: String?
+    enum Failure {
+      case reason(String)
+      case noReason
+      case error(any Error)
+    }
+    var failure: Failure?
     do {
       let job = try await fetcher.save(address, server: server)
       for _ in 0..<Self.patience {
@@ -283,19 +288,24 @@ public final class ReaderStore {
         if let outcome = try await fetcher.outcome(ofJob: job, server: server) {
           switch outcome {
           case .done: failure = nil
-          case .failed(let reason):
-            failure = reason ?? CoreStrings.string("服务器没有说明原因", locale: effectiveLocale)
+          case .failed(let reason): failure = reason.map(Failure.reason) ?? .noReason
           }
           break
         }
       }
     } catch {
-      failure = localizedDescription(for: error)
+      failure = .error(error)
     }
     await syncSaved()
     saving.remove(address)
     if let failure {
-      errorMessage = CoreStrings.string("收藏失败：\(failure)", locale: effectiveLocale)
+      let detail =
+        switch failure {
+        case .reason(let text): text
+        case .noReason: CoreStrings.string("服务器没有说明原因", locale: effectiveLocale)
+        case .error(let error): localizedDescription(for: error)
+        }
+      errorMessage = CoreStrings.string("收藏失败：\(detail)", locale: effectiveLocale)
     }
   }
 
