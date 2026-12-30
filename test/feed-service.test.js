@@ -721,3 +721,112 @@ test('Codex usage-limit error uses ordinary translation failure backoff with ret
   assert.equal(recoveredEntry.translation_retry_after, null);
   assert.equal(recoveredEntry.translated_title, '中文标题');
 });
+
+test('previously 403-failed Slashdot entries recover from RSS content, translate, and clear errors on refresh', async (t) => {
+  const { db, directory, service } = createService();
+  const originalFetch = global.fetch;
+  let fetchCount = 0;
+  global.fetch = async () => {
+    fetchCount += 1;
+    throw new Error('unexpected page fetch');
+  };
+  t.after(() => {
+    global.fetch = originalFetch;
+    db.db.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const articleUrl = 'https://tech.slashdot.org/story/26/12/29/1624237/example-story?utm_source=rss1.0mainlinkanon&utm_medium=feed';
+  const rawContent = `
+    <p>An anonymous reader cites <a href="https://example.com/source">an upstream report</a> on the outage.</p>
+    <p><div class="share_submission" style="position:relative;">
+    <a class="slashpop" href="http://twitter.com/home?status=Example"><img src="https://a.fsdn.com/sd/twitter_icon_large.png"></a>
+    <a class="slashpop" href="http://www.facebook.com/sharer.php?u=test"><img src="https://a.fsdn.com/sd/facebook_icon_large.png"></a>
+    </div></p><p><a href="https://tech.slashdot.org/story/26/12/29/1624237/example-story?utm_source=rss1.0moreanon&amp;utm_medium=feed">Read more of this story</a> at Slashdot.</p><iframe src="https://slashdot.org/slashdot-it.pl?op=discuss&amp;id=24188976&amp;smallembed=1"></iframe>
+  `;
+  const item = {
+    title: 'Example Slashdot Story',
+    link: articleUrl,
+    content: rawContent,
+    isoDate: '2026-12-29T16:30:00.000Z',
+  };
+  const sourceGuid = stableGuid(item);
+  const failedAt = '2026-12-29T16:35:00.000Z';
+
+  service.saveFeed({
+    name: 'Slashdot',
+    sourceUrl: 'https://rss.slashdot.org/Slashdot/slashdotMain',
+    folder: 'Tech',
+    title: 'Slashdot',
+    translateEnabled: true,
+  });
+  db.upsertEntry({
+    feedName: 'Slashdot',
+    sourceGuid,
+    sourceUrl: articleUrl,
+    sourceTitle: item.title,
+    sourceContentHtml: rawContent,
+    extractedContentHtml: '',
+    sourceFetchedAt: failedAt,
+    contentUpdatedAt: failedAt,
+    translatedTitle: null,
+    translatedContentHtml: null,
+    articleExcerpt: 'An anonymous reader cites an upstream report',
+    translationProvider: 'source-feed',
+    refreshStatus: 'error',
+    refreshError: 'HTTP 403',
+    refreshedAt: failedAt,
+    createdAt: failedAt,
+    updatedAt: failedAt,
+  });
+  db.setFeedRefreshResult('Slashdot', failedAt, 'partial', 'Example Slashdot Story: HTTP 403');
+
+  service.parseSourceFeed = async () => ({
+    title: 'Slashdot',
+    items: [item],
+  });
+  service.translationService.shouldTranslate = () => true;
+  let translationCalls = 0;
+  service.translationService.translateArticle = async ({ sourceTitle, contentHtml, sourceUrl }) => {
+    translationCalls += 1;
+    assert.equal(sourceTitle, 'Example Slashdot Story');
+    assert.equal(sourceUrl, articleUrl);
+    assert.match(contentHtml, /https:\/\/example\.com\/source/);
+    assert.doesNotMatch(contentHtml, /share_submission/);
+    assert.doesNotMatch(contentHtml, /Read more of this story/i);
+    return {
+      translatedTitle: 'Slashdot 示例新闻',
+      translatedContentHtml: '<p>匿名读者引用了<a href="https://example.com/source">上游报道</a>。</p>',
+      provider: 'test',
+    };
+  };
+
+  const result = await service.refreshStoredFeed({ parser: {}, feedName: 'Slashdot' });
+  const entry = db.getEntryByFeedAndGuid('Slashdot', sourceGuid);
+  const [feedSummary] = service.listFeeds({ get: () => 'newrss.local:8787', protocol: 'http' });
+  const xml = service.renderFeedXml({
+    request: { get: () => 'newrss.local:8787', protocol: 'http' },
+    feedName: 'Slashdot',
+  });
+
+  assert.equal(fetchCount, 0);
+  assert.equal(translationCalls, 1);
+  assert.equal(result.status, 'ok');
+  assert.equal(result.error, '');
+  assert.equal(result.items[0].status, 'ok');
+  assert.equal(entry.refresh_status, 'ok');
+  assert.equal(entry.refresh_error, null);
+  assert.equal(entry.translated_title, 'Slashdot 示例新闻');
+  assert.equal(entry.translation_provider, 'rss+test');
+  assert.match(entry.extracted_content_html, /https:\/\/example\.com\/source/);
+  assert.doesNotMatch(entry.extracted_content_html, /share_submission/);
+  assert.doesNotMatch(entry.extracted_content_html, /Read more of this story/i);
+  assert.equal(feedSummary.lastRefreshStatus, 'ok');
+  assert.equal(feedSummary.lastRefreshError, '');
+  assert.equal(feedSummary.errorCount, 0);
+  assert.deepEqual(feedSummary.recentEntryErrors, []);
+  assert.match(xml, /Slashdot 示例新闻/);
+  assert.doesNotMatch(xml, /share_submission/);
+  assert.doesNotMatch(xml, /twitter_icon_large\.png/);
+  assert.doesNotMatch(xml, /Read more of this story/i);
+});

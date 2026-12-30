@@ -1,6 +1,7 @@
 const ECONOMIST_MIRROR_PREFIX = 'https://freedium-mirror.cfd/';
 const NYTIMES_USER_AGENT = 'Mozilla/5.0 (compatible; Google-InspectionTool/1.0)';
 const HYPEBEAST_RSS_FOOTER_PATTERN = /\bread more at hypebeast\s*$/i;
+const SLASHDOT_RSS_FOOTER_PATTERN = /^read more of this story at slashdot\.?$/i;
 
 const matchesDomain = (hostname, domain) =>
   hostname === domain || hostname.endsWith(`.${domain}`);
@@ -82,6 +83,81 @@ const validateEconomistMirrorDocument = (document) => {
   throw new Error(`economist mirror failed: ${message}`);
 };
 
+const isEmptyParagraph = (element) =>
+  element.tagName === 'P' &&
+  !element.querySelector('img, video, iframe, audio, source') &&
+  !element.textContent.trim();
+
+const isSlashdotDiscussIframe = (element) => {
+  if (element.tagName !== 'IFRAME') {
+    return false;
+  }
+
+  try {
+    const parsedUrl = new URL(element.getAttribute('src') || '');
+    return matchesDomain(parsedUrl.hostname.toLowerCase(), 'slashdot.org');
+  } catch {
+    return false;
+  }
+};
+
+const isSlashdotReadMoreParagraph = (element) =>
+  element.tagName === 'P' &&
+  SLASHDOT_RSS_FOOTER_PATTERN.test(element.textContent.replace(/\s+/g, ' ').trim());
+
+const isSlashdotShareBlock = (element) =>
+  element.tagName === 'DIV' && element.classList.contains('share_submission');
+
+const removeSlashdotRssFooter = (document) => {
+  const { body } = document;
+  if (!body) {
+    return;
+  }
+
+  let removedFooter = false;
+  const trailingNodes = [];
+
+  for (let node = body.lastChild; node; ) {
+    const previous = node.previousSibling;
+    if (node.nodeType === 3 && !node.textContent.trim()) {
+      trailingNodes.push(node);
+      node = previous;
+      continue;
+    }
+
+    if (node.nodeType === 1) {
+      if (isEmptyParagraph(node)) {
+        trailingNodes.push(node);
+        node = previous;
+        continue;
+      }
+
+      if (
+        isSlashdotDiscussIframe(node) ||
+        isSlashdotReadMoreParagraph(node) ||
+        isSlashdotShareBlock(node)
+      ) {
+        node.remove();
+        for (const trailingNode of trailingNodes) {
+          trailingNode.remove();
+        }
+        trailingNodes.length = 0;
+        removedFooter = true;
+        node = previous;
+        continue;
+      }
+    }
+
+    break;
+  }
+
+  if (removedFooter) {
+    for (const trailingNode of trailingNodes) {
+      trailingNode.remove();
+    }
+  }
+};
+
 const ARTICLE_STRATEGIES = [
   {
     name: 'economist',
@@ -113,6 +189,13 @@ const ARTICLE_STRATEGIES = [
     name: 'hypebeast',
     domain: 'hypebeast.com',
     acceptTruncatedEmbeddedContent: (text) => HYPEBEAST_RSS_FOOTER_PATTERN.test(text),
+  },
+  {
+    name: 'slashdot',
+    domain: 'slashdot.org',
+    minEmbeddedContentLength: 1,
+    acceptTruncatedEmbeddedContent: () => true,
+    prepareEmbeddedDocument: removeSlashdotRssFooter,
   },
 ];
 
