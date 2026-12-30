@@ -167,16 +167,16 @@ class I18nTests(unittest.TestCase):
                 self.assertIsInstance(value, str, (lang, key))
                 self.assertTrue(value.strip(), (lang, key))
 
-        # Every I18n.t / I18n.plural key referenced in QML must exist in Strings.js.
+        # Every I18n.t / I18n.plural / sayKey / sayPlural key referenced in QML must exist in Strings.js.
         src_dir = os.path.join(HERE, "..", "src")
         for name in os.listdir(src_dir):
             if not name.endswith(".qml"):
                 continue
             with open(os.path.join(src_dir, name), encoding="utf-8") as file:
                 content = file.read()
-            for key in re.findall(r'I18n\.t\(\s*"([^"]+)"', content):
+            for key in re.findall(r'(?:I18n\.t|sayKey)\(\s*"([^"]+)"', content):
                 self.assertIn(key, qml_tables["en"], (name, key))
-            for key in re.findall(r'I18n\.plural\(\s*"([^"]+)"', content):
+            for key in re.findall(r'(?:I18n\.plural|sayPlural)\(\s*"([^"]+)"', content):
                 self.assertIn(key + "_one", qml_tables["en"], (name, key))
                 self.assertIn(key + "_other", qml_tables["en"], (name, key))
 
