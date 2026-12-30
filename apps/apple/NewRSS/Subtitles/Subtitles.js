@@ -1,10 +1,29 @@
-// Chinese subtitles for the YouTube player embedded in an article: the player's own captions become
-// sentences, sentences are translated ahead of playback and shown over the video, with the original
-// line if wanted. Runs in the player's frame, in a script world of its own; SubtitleHook.js, in the page's
-// world, hands over the captions. The host app starts it with the function that translates.
+// Translated subtitles for the YouTube player embedded in an article: the player's own captions
+// become sentences, sentences are translated ahead of playback and shown over the video, with the
+// original line if wanted. Runs in the player's frame, in a script world of its own;
+// SubtitleHook.js, in the page's world, hands over the captions. The host app starts it with the
+// function that translates.
 (() => {
   const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
   const terminal = /[.!?。！？…]["'’”)\]]*$/u;
+  const languageMeta = {
+    "zh-Hans": { lang: "zh-CN", label: "中文", font: "'PingFang SC','Noto Sans CJK SC',sans-serif" },
+    "zh-Hant": { lang: "zh-TW", label: "繁體中文", font: "'PingFang TC','Noto Sans CJK TC',sans-serif" },
+    en: { lang: "en", label: "English", font: "system-ui,-apple-system,'Noto Sans',sans-serif" },
+    ja: { lang: "ja", label: "日本語", font: "'Hiragino Sans','Noto Sans CJK JP',sans-serif" },
+    ko: { lang: "ko", label: "한국어", font: "'Apple SD Gothic Neo','Noto Sans CJK KR',sans-serif" },
+    fr: { lang: "fr", label: "Français", font: "system-ui,-apple-system,'Noto Sans',sans-serif" },
+    de: { lang: "de", label: "Deutsch", font: "system-ui,-apple-system,'Noto Sans',sans-serif" },
+    es: { lang: "es", label: "Español", font: "system-ui,-apple-system,'Noto Sans',sans-serif" },
+    pt: { lang: "pt", label: "Português", font: "system-ui,-apple-system,'Noto Sans',sans-serif" },
+    ru: { lang: "ru", label: "Русский", font: "system-ui,-apple-system,'Noto Sans',sans-serif" },
+  };
+  function targetOf(language) {
+    return typeof language === "string" && Object.hasOwn(languageMeta, language) ? language : "zh-Hans";
+  }
+  function primaryLanguage(code) {
+    return (code ?? "").toLowerCase().split(/[-_]/)[0];
+  }
 
   function clean(text) {
     return text.replace(/[​﻿]/g, "").replace(/\s+/g, " ").trim();
@@ -133,26 +152,96 @@
   }
 
   // A long sentence's translation is shown about one line at a time. Above 36 full-width characters
-  // (Latin counts half), clauses cut after Chinese punctuation are grouped up to 28, with at most one
-  // group per 1.5 s of the sentence so each stays long enough to read.
+  // (Latin/Cyrillic count half), clauses cut after punctuation are grouped up to 28, with at most
+  // one group per 1.5 s of the sentence so each stays long enough to read.
   const width = (text) => Array.from(text).reduce((sum, char) => sum + (char.codePointAt(0) >= 0x2e80 ? 1 : 0.5), 0);
-  function translationGroups(text, duration) {
+  function splitWordRuns(text, gap) {
+    const tokens = text.split(/\s+/).filter(Boolean);
+    if (tokens.length <= 1) return [{ text, width: width(text), gap }];
+    const runs = [];
+    for (const token of tokens) {
+      const last = runs.at(-1);
+      if (last && last.width + 0.5 + width(token) <= 28) {
+        last.text = `${last.text} ${token}`;
+        last.width = width(last.text);
+      } else {
+        runs.push({ text: token, width: width(token), gap: " " });
+      }
+    }
+    runs.at(-1).gap = gap;
+    return runs;
+  }
+  function splitTranslationClauses(text, target) {
+    const primary = primaryLanguage(target);
+    if (primary === "zh") {
+      return (text.match(/[^，。！？；：]+(?:[，。！？；：]+[”’」』）)]*|$)/gu) || [])
+        .map((piece) => piece.trim())
+        .filter(Boolean)
+        .map((piece) => ({ text: piece, width: width(piece), gap: "" }));
+    }
+    if (primary === "ja") {
+      return (text.match(/[^、，。！？；：]+(?:[、，。！？；：]+[”’」』）)]*|$)/gu) || [])
+        .map((piece) => piece.trim())
+        .filter(Boolean)
+        .map((piece) => ({ text: piece, width: width(piece), gap: "" }));
+    }
+    const items = [];
+    let from = 0;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      const fullWidth = "，。！？；：".includes(ch);
+      const halfWidth = ",;:.!?…".includes(ch);
+      if (!fullWidth && !halfWidth) continue;
+      let run = i + 1;
+      while (run < text.length && "，。！？；：,;:.!?…".includes(text[run])) run++;
+      let stop = run;
+      while (stop < text.length && `"'’”」』）)]»`.includes(text[stop])) stop++;
+      const wide = "，。！？；：".includes(text[run - 1]);
+      const open = !wide && stop < text.length && !/\s/.test(text[stop]);
+      const abbrev = !wide && run === i + 1 && ch === "." && abbreviation(text, i);
+      if (!open && !abbrev) {
+        const piece = text.slice(from, stop).trim();
+        const gap = stop < text.length && /\s/.test(text[stop]) ? " " : "";
+        if (piece) {
+          if (width(piece) > 36 && /\s/.test(piece)) items.push(...splitWordRuns(piece, gap));
+          else items.push({ text: piece, width: width(piece), gap });
+        }
+        from = stop;
+      }
+      i = stop - 1;
+    }
+    const rest = text.slice(from).trim();
+    if (rest) {
+      if (width(rest) > 36 && /\s/.test(rest)) items.push(...splitWordRuns(rest, ""));
+      else items.push({ text: rest, width: width(rest), gap: "" });
+    }
+    return items;
+  }
+  function joinGroup(left, right) {
+    const text = left.text + left.gap + right.text;
+    return { text, width: width(text), gap: right.gap };
+  }
+  function translationGroups(text, duration, targetLanguage = "zh-Hans") {
     if (width(text) <= 36) return [{ text, width: width(text) }];
+    const target = targetOf(targetLanguage);
     const groups = [];
-    for (const clause of text.match(/[^，。！？；：]+(?:[，。！？；：]+[”’」』）)]*|$)/gu) || []) {
-      const piece = clause.trim();
-      if (!piece) continue;
+    for (const item of splitTranslationClauses(text, target)) {
       const last = groups.at(-1);
-      if (last && last.width + width(piece) <= 28) { last.text += piece; last.width += width(piece); }
-      else groups.push({ text: piece, width: width(piece) });
+      if (last && last.width + (last.gap ? 0.5 : 0) + item.width <= 28) {
+        groups[groups.length - 1] = joinGroup(last, item);
+      } else {
+        groups.push({ ...item });
+      }
     }
     const most = Math.max(1, Math.floor(duration / 1500));
     while (groups.length > most) {
       let pair = 0;
       for (let i = 1; i < groups.length - 1; i++) {
-        if (groups[i].width + groups[i + 1].width < groups[pair].width + groups[pair + 1].width) pair = i;
+        const current = groups[i].width + (groups[i].gap ? 0.5 : 0) + groups[i + 1].width;
+        const best = groups[pair].width + (groups[pair].gap ? 0.5 : 0) + groups[pair + 1].width;
+        if (current < best) pair = i;
       }
-      groups.splice(pair, 2, { text: groups[pair].text + groups[pair + 1].text, width: groups[pair].width + groups[pair + 1].width });
+      groups.splice(pair, 2, joinGroup(groups[pair], groups[pair + 1]));
     }
     return groups.length ? groups : [{ text, width: width(text) }];
   }
@@ -161,12 +250,13 @@
   // several groups shares its time among them by width; a line holding none keeps the group around it.
   // Chinese subtitle style: a displayed group drops its trailing ，。；：、 (also before closing
   // quotes); ？！…, quotes and punctuation inside the line stay.
-  function subtitlePunctuation(text) {
+  function subtitlePunctuation(text, targetLanguage = "zh-Hans") {
+    if (primaryLanguage(targetOf(targetLanguage)) !== "zh") return text.trim();
     return text.replace(/[，。；：、]+(?=[”’」』）》]*$)/u, "").trim();
   }
-  function translationAt(text, sentence, cue, time) {
+  function translationAt(text, sentence, cue, time, targetLanguage = "zh-Hans") {
     const duration = sentence.end - sentence.start;
-    const groups = translationGroups(text, duration);
+    const groups = translationGroups(text, duration, targetLanguage);
     if (groups.length === 1) return groups[0].text;
     const total = groups.reduce((sum, group) => sum + group.width, 0);
     const at = (moment) => duration > 0 ? Math.min(1, Math.max(0, (moment - sentence.start) / duration)) * total : 0;
@@ -203,8 +293,12 @@
     return low;
   }
 
-  function needsTranslation(text) {
-    return text.length <= 1000 && /\p{L}/u.test(text) && !/^[\p{Script=Han}\p{P}\p{N}\p{Z}\p{S}\s]+$/u.test(text);
+  function needsTranslation(text, targetLanguage = "zh-Hans") {
+    if (text.length > 1000 || !/\p{L}/u.test(text)) return false;
+    if (primaryLanguage(targetOf(targetLanguage)) === "zh") {
+      return !/^[\p{Script=Han}\p{P}\p{N}\p{Z}\p{S}\s]+$/u.test(text);
+    }
+    return true;
   }
 
   const source = "newrss-captions";
@@ -230,7 +324,7 @@
 
   // The page can post the same message, so treat it as untrusted caption data. YouTube's own
   // machine translation (tlang) is left to the player.
-  function capture(data, href) {
+  function capture(data, href, targetLanguage = "zh-Hans") {
     if (data?.source !== source || typeof data.url !== "string" || typeof data.text !== "string" ||
         data.text.length > maxText) return null;
     let url;
@@ -240,9 +334,10 @@
         url.searchParams.has("tlang")) return null;
     const cues = buildCues(parseTimedText(data.text));
     if (!cues.length || cues.length > maxCues) return null;
-    // Chinese captions are shown as they are.
-    const chinese = /^zh\b/.test(url.searchParams.get("lang") ?? "");
-    return { video, cues, sentences: chinese ? [] : buildSentences(cues) };
+    // Captions already in the target language are shown as they are.
+    const captionPrimary = primaryLanguage(url.searchParams.get("lang"));
+    const sameLanguage = Boolean(captionPrimary) && captionPrimary === primaryLanguage(targetOf(targetLanguage));
+    return { video, cues, sentences: sameLanguage ? [] : buildSentences(cues) };
   }
 
   function embeddedVideo(location) {
@@ -255,14 +350,14 @@
   // The sentences to translate now, in batches: the current one and those of the next 90 s (scaled
   // by the playback rate). During playback they enter the window one by one, so they wait until 12
   // can share a batch or less than 45 s of lead is left. A batch holds 12 short sentences or 4.
-  function nextBatches(sentences, translations, time, rate) {
+  function nextBatches(sentences, translations, time, rate, targetLanguage = "zh-Hans") {
     const speed = Math.max(1, rate || 1);
     const pending = [], seen = new Set();
     let urgent = false;
     for (let i = firstFrom(sentences, time - 1000); i < sentences.length; i++) {
       const { text, start } = sentences[i];
       if (start > time + 90000 * speed) break;
-      if (!needsTranslation(text) || seen.has(text) || translations.has(text)) continue;
+      if (!needsTranslation(text, targetLanguage) || seen.has(text) || translations.has(text)) continue;
       seen.add(text);
       pending.push(text);
       urgent ||= start <= time + 45000 * speed;
@@ -287,10 +382,10 @@
   }
 
   // With the original hidden, it still stands in while there is no translation to show.
-  function subtitleLines(track, translations, cue, time, bilingual) {
+  function subtitleLines(track, translations, cue, time, bilingual, targetLanguage = "zh-Hans") {
     const sentence = track.sentences[findCue(track.sentences, time)];
     const result = sentence && translations.get(sentence.text);
-    const translated = result ? subtitlePunctuation(translationAt(result, sentence, cue, time)) : "";
+    const translated = result ? subtitlePunctuation(translationAt(result, sentence, cue, time, targetLanguage), targetLanguage) : "";
     return { original: bilingual || !translated ? cue?.text ?? "" : "", translated };
   }
 
@@ -306,9 +401,11 @@
     "font:13px/1.5 system-ui,sans-serif;pointer-events:auto;cursor:pointer}.pill[hidden]{display:none}";
 
   // translate(items) takes [{ id, text }] and resolves to { id: translation }.
-  function start(translate, bilingual = false) {
+  function start(translate, bilingual = false, targetLanguage = "zh-Hans") {
     const id = embeddedVideo(location);
     if (!id) return;
+    const target = targetOf(targetLanguage);
+    const meta = languageMeta[target];
     // By sentence: null while it is being translated, "" when the model gave nothing for it.
     const translations = new Map();
     let track = null, running = 0, nextId = 0, failure = "";
@@ -318,7 +415,7 @@
 
     addEventListener("message", (event) => {
       if (event.source !== window || event.origin !== location.origin) return;
-      const captured = capture(event.data, location.href);
+      const captured = capture(event.data, location.href, target);
       if (captured?.video === id) { track = captured; scheduledTime = NaN; }
     });
 
@@ -342,7 +439,7 @@
       if (failure || running >= 3 || (now - scheduledAt < 500 && Math.abs(time - scheduledTime) <= 3000)) return;
       scheduledAt = now;
       scheduledTime = time;
-      for (const batch of nextBatches(track.sentences, translations, time, rate).slice(0, 3 - running)) void submit(batch);
+      for (const batch of nextBatches(track.sentences, translations, time, rate, target).slice(0, 3 - running)) void submit(batch);
     }
 
     function build() {
@@ -352,11 +449,12 @@
       style.textContent = viewStyle;
       box = document.createElement("div");
       box.className = "box";
+      box.style.fontFamily = meta.font;
       original = document.createElement("div");
       original.className = "line src";
       translated = document.createElement("div");
       translated.className = "line dst";
-      translated.lang = "zh-CN";
+      translated.lang = meta.lang;
       box.append(original, translated);
       pill = document.createElement("button");
       pill.className = "pill";
@@ -385,7 +483,7 @@
         return;
       }
       if (!nativeTrack) {
-        nativeTrack = video.addTextTrack("subtitles", "中文", "zh-CN");
+        nativeTrack = video.addTextTrack("subtitles", meta.label, meta.lang);
         nativeSource = { video, track };
         nativeCues = new Map();
         nativeAt = -Infinity;
@@ -400,7 +498,7 @@
       const time = video.currentTime * 1000;
       for (let i = firstFrom(track.cues, time); i < track.cues.length && track.cues[i].start < time + 90000; i++) {
         const { start, end } = track.cues[i];
-        const lines = subtitleLines(track, translations, track.cues[i], Math.max(start, Math.min(time, end - 1)), bilingual);
+        const lines = subtitleLines(track, translations, track.cues[i], Math.max(start, Math.min(time, end - 1)), bilingual, target);
         const text = [lines.original, lines.translated].filter(Boolean).join("\n");
         const shown = nativeCues.get(i);
         if (shown?.text === text) continue;
@@ -443,7 +541,7 @@
       const time = video.currentTime * 1000;
       // The original follows the caption line; the translation follows its whole sentence.
       const cue = track.cues[findCue(track.cues, time)];
-      const lines = subtitleLines(track, translations, cue, time, bilingual);
+      const lines = subtitleLines(track, translations, cue, time, bilingual, target);
       setLine(original, lines.original);
       setLine(translated, lines.translated);
       schedule(time, video.playbackRate);

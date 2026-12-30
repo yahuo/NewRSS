@@ -11,16 +11,24 @@ WebEngineView {
   // Whether the video's subtitles are translated. Nothing is added to the
   // player when they are not.
   property bool subtitles: false
-  // Whether the original line is shown above the Chinese one.
+  // Whether the original line is shown above the translated one.
   property bool bilingual: false
+  // The resolved target language code for subtitles.
+  property string subtitleLanguage: "zh-Hans"
   // Translations under way: the window's number for one -> the player's.
   property var asked: ({})
+
+  function validLanguage(code) {
+    var allowed = ["zh-Hans", "zh-Hant", "en", "ja", "ko", "fr", "de", "es", "pt", "ru"]
+    return allowed.indexOf(code) >= 0 ? code : "zh-Hans"
+  }
 
   // The scripts the Apple apps use: the hook hands the player's captions
   // over from the page's own world, and the rest runs in a world the page
   // cannot reach. There the player's frame queues what it wants translated and
   // rings; ringing is all a message on the console is taken for.
   function bridge() {
+    var lang = validLanguage(subtitleLanguage)
     return "(() => {"
       + "const waiting = new Map(), queue = [];"
       + "let last = 0;"
@@ -36,7 +44,7 @@ WebEngineView {
       + "  waiting.set(++last, { resolve, reject });"
       + "  queue.push({ id: last, items });"
       + "  console.log('newrss-subtitles');"
-      + "}), " + bilingual + ");"
+      + "}), " + bilingual + ", " + JSON.stringify(lang) + ");"
       + "})();"
   }
 
@@ -54,8 +62,10 @@ WebEngineView {
   // YouTube refuses to play in a page that has no address, so the page gets one.
   function play() {
     if (!video) return
+    var lang = validLanguage(subtitleLanguage)
     asked = ({})
     userScripts.collection = !subtitles ? [] : [
+      script("hook-lang", WebEngineScript.MainWorld, { sourceCode: "globalThis.__newrssSubtitleLang=" + JSON.stringify(lang) + ";" }),
       script("hook", WebEngineScript.MainWorld, { sourceUrl: "qrc:/SubtitleHook.js" }),
       script("subtitles", WebEngineScript.ApplicationWorld, { sourceUrl: "qrc:/Subtitles.js" }),
       script("bridge", WebEngineScript.ApplicationWorld, { sourceCode: bridge() }),
@@ -75,11 +85,14 @@ WebEngineView {
   onVideoChanged: play()
   onSubtitlesChanged: play()
   onBilingualChanged: if (subtitles) play()
+  onSubtitleLanguageChanged: if (subtitles) play()
   onJavaScriptConsoleMessage: function(level, message) {
     if (!subtitles || message !== "newrss-subtitles") return
+    var lang = validLanguage(subtitleLanguage)
     findFrameByName("player").runJavaScript("newrssReader.take()", WebEngineScript.ApplicationWorld, function(taken) {
+      if (validLanguage(view.subtitleLanguage) !== lang) return
       var requests = taken ? JSON.parse(taken) : []
-      for (var i = 0; i < requests.length; i++) view.asked[view.reader.translateSubtitles(requests[i].items)] = requests[i].id
+      for (var i = 0; i < requests.length; i++) view.asked[view.reader.translateSubtitles(requests[i].items, lang)] = requests[i].id
     })
   }
   onFullScreenRequested: function(request) { request.accept() }
