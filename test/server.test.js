@@ -187,6 +187,18 @@ test('readiness checks both database access and the data directory', async () =>
   assert.deepEqual(await response.json(), { ok: true, ready: true });
 });
 
+test('removed Codex quota guard endpoints return 404', async () => {
+  const statusResponse = await fetch(`${baseUrl}/api/codex/status`);
+  assert.equal(statusResponse.status, 404);
+
+  const probeResponse = await fetch(`${baseUrl}/api/codex/probe`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(probeResponse.status, 404);
+});
+
 async function waitFor(readValue) {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const value = await readValue();

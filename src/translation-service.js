@@ -26,17 +26,14 @@ const DEFAULT_CHUNK_MAX_WORDS = 1_200;
 const CHUNK_CONCURRENCY = 3;
 const TRANSLATION_SYSTEM_PROMPT =
   'You are a precise translation engine. Follow the user prompt exactly and return only the requested translation output.';
-const CODEX_PROBE_LEASE_GRACE_MS = 5_000;
-const CODEX_PROBE_DELAYS_MINUTES = [15, 30, 60, 120];
 const codexAuthRefreshes = new Map();
 
 class TranslationService {
-  constructor(config, { db = null, requestPool = null } = {}) {
+  constructor(config, { requestPool = null } = {}) {
     this.requestPool =
       requestPool || new TranslationRequestPool(config.translationRequestConcurrency);
     this.config = {
       ...config,
-      translationStore: db,
       translationRequestPool: this.requestPool,
     };
   }
@@ -305,80 +302,6 @@ class TranslationService {
 
     return unwrapTranslatedHtmlChunk(translated);
   }
-
-  getCodexStatus() {
-    if (getTranslationProvider(this.config) !== CODEX_PROVIDER || !this.config.translationStore) {
-      return null;
-    }
-
-    return {
-      circuit: this.config.translationStore.getTranslationCircuit(CODEX_PROVIDER),
-      usage: this.config.translationStore.getTranslationUsageSummary(CODEX_PROVIDER),
-    };
-  }
-
-  isCodexProvider() {
-    return getTranslationProvider(this.config) === CODEX_PROVIDER && Boolean(this.config.translationStore);
-  }
-
-  async probeCodex({ force = false } = {}) {
-    if (getTranslationProvider(this.config) !== CODEX_PROVIDER) {
-      throw new Error('Codex OAuth is not the active translation provider');
-    }
-    if (!this.config.translationStore) {
-      throw new Error('Codex circuit persistence is unavailable');
-    }
-
-    const startedAt = new Date();
-    const now = startedAt.toISOString();
-    const abandonedBefore = new Date(
-      startedAt.getTime() - getCodexTimeoutMs(this.config) * 2 - CODEX_PROBE_LEASE_GRACE_MS
-    ).toISOString();
-    const claim = this.config.translationStore.claimTranslationProbe(
-      CODEX_PROVIDER,
-      now,
-      force,
-      abandonedBefore
-    );
-    if (!claim.claimed) {
-      return {
-        probed: false,
-        ok: false,
-        error: 'Codex probe is already in progress or not due',
-        circuit: claim.circuit,
-      };
-    }
-
-    try {
-      try {
-        await callCodexText({ config: this.config, prompt: 'Reply OK.', probe: true });
-        const completion = this.config.translationStore.completeTranslationProbe(
-          CODEX_PROVIDER,
-          now,
-          new Date().toISOString()
-        );
-        return completion.completed
-          ? { probed: true, ok: true, circuit: completion.circuit }
-          : {
-              probed: true,
-              ok: false,
-              error: 'Codex circuit changed while the probe was running',
-              circuit: completion.circuit,
-            };
-      } catch (error) {
-        const circuit = isCodexUsageLimitError(error) || claim.circuit.state !== 'closed'
-          ? openCodexCircuit(this.config, error)
-          : this.config.translationStore.completeTranslationProbe(
-              CODEX_PROVIDER,
-              now,
-              new Date().toISOString()
-            ).circuit;
-        return { probed: true, ok: false, error: error.message, circuit };
-      }
-    } finally {
-      this.config.translationStore.releaseTranslationProbe(CODEX_PROVIDER, now, new Date().toISOString());
-    }
-  }
 }
 
 module.exports = TranslationService;
@@ -549,41 +472,24 @@ async function postProviderJson({ config, provider, label, url, timeoutMs, signa
   });
 }
 
-async function callCodexText({ config, prompt, probe = false, signal }) {
-  const store = config.translationStore;
-  if (!probe && store) {
-    assertCodexCircuitClosed(store);
-  }
-
-  const operation = async () => {
-    if (!probe && store) {
-      assertCodexCircuitClosed(store);
-    }
+async function callCodexText({ config, prompt, signal }) {
+  return runTranslationRequest(config, CODEX_PROVIDER, signal, async () => {
     const auth = await resolveCodexAuth(config);
-    return fetchCodexText({ config, prompt, probe, signal, auth });
-  };
-  return probe
-    ? operation()
-    : runTranslationRequest(config, CODEX_PROVIDER, signal, operation);
+    return fetchCodexText({ config, prompt, signal, auth });
+  });
 }
 
-async function fetchCodexText({ config, prompt, probe, signal, auth }) {
-  const store = config.translationStore;
+async function fetchCodexText({ config, prompt, signal, auth }) {
   const baseUrl = String(config.codexBaseUrl || 'https://chatgpt.com/backend-api/codex').replace(/\/+$/, '');
   const timeoutMs = getCodexTimeoutMs(config);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
 
-  const requestKind = probe ? 'probe' : 'translation';
-  const createdAt = new Date().toISOString();
-  let responseRaw = '';
   try {
     const body = {
       model: getCodexApiModel(getTranslationModel(config)),
-      instructions: probe
-        ? 'Return only OK.'
-        : 'You are a precise translation engine. Follow the user prompt exactly and return only the requested translation output.',
+      instructions: TRANSLATION_SYSTEM_PROMPT,
       input: [
         {
           role: 'user',
@@ -610,7 +516,6 @@ async function fetchCodexText({ config, prompt, probe, signal, auth }) {
     });
 
     const raw = await response.text();
-    responseRaw = raw;
     if (!response.ok) {
       const payload = parseJson(raw);
       const message =
@@ -630,52 +535,14 @@ async function fetchCodexText({ config, prompt, probe, signal, auth }) {
     }
 
     const text = extractCodexStreamText(raw) || extractCodexResponseText(parseJson(raw));
-    if (!text && !probe) {
+    if (!text) {
       throw new Error('Codex returned no text');
     }
 
-    store?.recordTranslationUsage({
-      provider: CODEX_PROVIDER,
-      model: getTranslationModel(config),
-      requestKind,
-      status: 'ok',
-      usage: extractCodexUsage(raw),
-      error: null,
-      createdAt,
-    });
-
-    return text || 'OK';
-  } catch (error) {
-    const cancelled = Boolean(signal?.aborted) && !controller.signal.aborted;
-    store?.recordTranslationUsage({
-      provider: CODEX_PROVIDER,
-      model: getTranslationModel(config),
-      requestKind,
-      status: cancelled ? 'cancelled' : 'error',
-      usage: extractCodexUsage(responseRaw),
-      error: error.message,
-      createdAt,
-    });
-    if (!probe && !cancelled && isCodexUsageLimitError(error)) {
-      const circuit = openCodexCircuit(config, error);
-      error.code = 'CODEX_USAGE_LIMIT';
-      error.retryAfter = circuit.next_probe_at;
-    }
-    throw error;
+    return text;
   } finally {
     clearTimeout(timer);
   }
-}
-
-function assertCodexCircuitClosed(store) {
-  const circuit = store.getTranslationCircuit(CODEX_PROVIDER);
-  if (circuit.state === 'closed') {
-    return;
-  }
-  const error = new Error(`Codex circuit is ${circuit.state}${circuit.next_probe_at ? ` until ${circuit.next_probe_at}` : ''}`);
-  error.code = 'CODEX_CIRCUIT_OPEN';
-  error.retryAfter = circuit.next_probe_at || null;
-  throw error;
 }
 
 function runTranslationRequest(config, provider, signal, operation) {
@@ -684,43 +551,6 @@ function runTranslationRequest(config, provider, signal, operation) {
     return operation();
   }
   return pool.run(provider, operation, { signal, group: signal });
-}
-
-function openCodexCircuit(config, error) {
-  const store = config.translationStore;
-  if (!store) {
-    return null;
-  }
-  const now = new Date();
-  const current = store.getTranslationCircuit(CODEX_PROVIDER);
-  const responseRetryAt = parseRetryAfter(error.retryAfter, now);
-  if (current.state === 'open') {
-    const currentProbeAt = current.next_probe_at ? new Date(current.next_probe_at) : null;
-    if (
-      responseRetryAt &&
-      (!currentProbeAt || !Number.isFinite(currentProbeAt.getTime()) || responseRetryAt > currentProbeAt)
-    ) {
-      return store.extendTranslationCircuit(
-        CODEX_PROVIDER,
-        error.message,
-        now.toISOString(),
-        responseRetryAt.toISOString()
-      );
-    }
-    return current;
-  }
-  const delayIndex = Math.min(Number(current.failure_count || 0), CODEX_PROBE_DELAYS_MINUTES.length - 1);
-  const scheduledProbeAt = new Date(now.getTime() + CODEX_PROBE_DELAYS_MINUTES[delayIndex] * 60_000);
-  const nextProbeAt = responseRetryAt && responseRetryAt > scheduledProbeAt
-    ? responseRetryAt.toISOString()
-    : scheduledProbeAt.toISOString();
-  return store.openTranslationCircuit(CODEX_PROVIDER, error.message, now.toISOString(), nextProbeAt);
-}
-
-function isCodexUsageLimitError(error) {
-  return /usage limit has been reached|usage[_ -]?limit|quota.*(exceeded|reached)|insufficient_quota/i.test(
-    String(error?.message || '')
-  );
 }
 
 function readRetryAfter(response, payload) {
@@ -916,24 +746,6 @@ function extractCodexStreamText(raw) {
   return (doneText || deltas.join('')).trim();
 }
 
-function extractCodexUsage(raw) {
-  const direct = parseJson(raw);
-  const payloads = direct ? [direct] : parseServerSentEvents(raw).map((event) => parseJson(event.data)).filter(Boolean);
-  let usage = null;
-  for (const payload of payloads) {
-    usage = payload?.response?.usage || payload?.usage || usage;
-  }
-  if (!usage) {
-    return null;
-  }
-
-  return {
-    inputTokens: integerUsage(usage.input_tokens ?? usage.prompt_tokens),
-    outputTokens: integerUsage(usage.output_tokens ?? usage.completion_tokens),
-    totalTokens: integerUsage(usage.total_tokens),
-  };
-}
-
 function extractCodexStreamError(raw) {
   for (const event of parseServerSentEvents(raw)) {
     const payload = parseJson(event.data);
@@ -944,11 +756,6 @@ function extractCodexStreamError(raw) {
     }
   }
   return '';
-}
-
-function integerUsage(value) {
-  const number = Number(value);
-  return Number.isInteger(number) && number >= 0 ? number : null;
 }
 
 function parseServerSentEvents(raw) {

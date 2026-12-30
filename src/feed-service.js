@@ -25,7 +25,6 @@ class FeedService {
     this.translationRequestPool =
       translationRequestPool || new TranslationRequestPool(config.translationRequestConcurrency);
     this.translationService = new TranslationService(config, {
-      db,
       requestPool: this.translationRequestPool,
     });
     this.activeRefresh = null;
@@ -548,11 +547,7 @@ class FeedService {
         this.db.bumpFeedContentRevision(feedName, refreshedAt);
       }
 
-      if (
-        error.translationFailure &&
-        error.code !== 'CODEX_CIRCUIT_OPEN' &&
-        error.code !== 'CODEX_USAGE_LIMIT'
-      ) {
+      if (error.translationFailure) {
         const retryAfter = nextTranslationRetryAt(translationStateReset ? null : existingEntry, refreshedAt, error.retryAfter);
         this.db.recordEntryTranslationFailure(feedName, sourceGuid, publicError, refreshedAt, retryAfter);
       }
@@ -668,16 +663,14 @@ class FeedService {
         this.db.bumpFeedContentRevision(entry.feed_name, now);
         return { entryId: entry.id, status: 'ok' };
       } catch (error) {
-        if (error.code !== 'CODEX_CIRCUIT_OPEN' && error.code !== 'CODEX_USAGE_LIMIT') {
-          const failedAt = isoNow();
-          this.db.recordEntryTranslationFailure(
-            entry.feed_name,
-            entry.source_guid,
-            publicErrorMessage(error),
-            failedAt,
-            nextTranslationRetryAt(entry, failedAt, error.retryAfter)
-          );
-        }
+        const failedAt = isoNow();
+        this.db.recordEntryTranslationFailure(
+          entry.feed_name,
+          entry.source_guid,
+          publicErrorMessage(error),
+          failedAt,
+          nextTranslationRetryAt(entry, failedAt, error.retryAfter)
+        );
         return { entryId: entry.id, status: 'error', error: publicErrorMessage(error) };
       }
     });
@@ -703,18 +696,6 @@ class FeedService {
     } finally {
       this.activeRefresh = null;
     }
-  }
-
-  getCodexStatus() {
-    return this.translationService.getCodexStatus();
-  }
-
-  isCodexProvider() {
-    return this.translationService.isCodexProvider();
-  }
-
-  probeCodex(options) {
-    return this.translationService.probeCodex(options);
   }
 
   async maybeTranslateFeedEntry({ feedName, translateEnabled, sourceTitle, contentHtml, sourceUrl }) {

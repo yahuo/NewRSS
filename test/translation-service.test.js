@@ -4,7 +4,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const Database = require('../src/db');
 const TranslationService = require('../src/translation-service');
 const TranslationRequestPool = require('../src/translation-request-pool');
 const { buildHtmlTranslationPlan } = require('../src/html-chunker');
@@ -838,17 +837,27 @@ test('codex-oauth provider is disabled when the auth file is missing', () => {
   assert.equal(service.isEnabled(), false);
 });
 
-test('codex usage-limit opens a persistent circuit and blocks later requests', async (t) => {
+test('codex usage-limit error preserves Retry-After and does not block later requests', async (t) => {
   const fixture = createCodexFixture(t);
   let fetchCount = 0;
   const previousFetch = global.fetch;
   global.fetch = async () => {
     fetchCount += 1;
-    return textResponse(JSON.stringify({ detail: 'The usage limit has been reached' }), 429);
+    if (fetchCount === 1) {
+      return new Response(JSON.stringify({ detail: 'The usage limit has been reached' }), {
+        status: 429,
+        headers: {
+          'content-type': 'application/json',
+          'retry-after': '21600',
+        },
+      });
+    }
+    return textResponse(codexSse('恢复后的标题'));
   };
   t.after(() => { global.fetch = previousFetch; });
 
-  const service = new TranslationService(fixture.config, { db: fixture.db });
+  const service = new TranslationService(fixture.config);
+  const startedAt = Date.now();
   let usageError;
   await assert.rejects(
     service.translateTitle({ title: 'First title', sourceUrl: '' }),
@@ -857,18 +866,13 @@ test('codex usage-limit opens a persistent circuit and blocks later requests', a
       return /usage limit/.test(error.message);
     }
   );
-  await assert.rejects(service.translateTitle({ title: 'Second title', sourceUrl: '' }), /circuit is open/);
 
-  assert.equal(fetchCount, 1);
-  assert.equal(usageError.code, 'CODEX_USAGE_LIMIT');
-  const circuit = fixture.db.getTranslationCircuit('codex-oauth');
-  assert.equal(circuit.state, 'open');
-  assert.equal(circuit.failure_count, 1);
-  assert.ok(new Date(circuit.next_probe_at) > new Date(circuit.opened_at));
-  const usage = fixture.db.getTranslationUsageSummary('codex-oauth');
-  assert.equal(usage.totals.request_count, 1);
-  assert.equal(usage.recent[0].status, 'error');
-  assert.equal(usage.recent[0].input_tokens, null);
+  assert.equal(usageError.code, undefined);
+  const retryAt = new Date(usageError.retryAfter).getTime();
+  assert.ok(retryAt >= startedAt + 21_599_000);
+  assert.ok(retryAt <= Date.now() + 21_601_000);
+  assert.equal(await service.translateTitle({ title: 'Second title', sourceUrl: '' }), '恢复后的标题');
+  assert.equal(fetchCount, 2);
 });
 
 test('codex normalizes Retry-After for non-usage errors before translation retry scheduling', async (t) => {
@@ -883,7 +887,7 @@ test('codex normalizes Retry-After for non-usage errors before translation retry
   });
   t.after(() => { global.fetch = previousFetch; });
 
-  const service = new TranslationService(fixture.config, { db: fixture.db });
+  const service = new TranslationService(fixture.config);
   const startedAt = Date.now();
   let providerError;
   await assert.rejects(
@@ -897,70 +901,6 @@ test('codex normalizes Retry-After for non-usage errors before translation retry
   const retryAt = new Date(providerError.retryAfter).getTime();
   assert.ok(retryAt >= startedAt + 21_599_000);
   assert.ok(retryAt <= Date.now() + 21_601_000);
-  assert.equal(fixture.db.getTranslationCircuit('codex-oauth').state, 'closed');
-});
-
-test('codex probe uses escalating intervals and a successful probe closes the circuit', async (t) => {
-  const fixture = createCodexFixture(t);
-  const service = new TranslationService(fixture.config, { db: fixture.db });
-  const previousFetch = global.fetch;
-  let fail = true;
-  let successfulProbeBody = null;
-  global.fetch = async (url, options) => {
-    if (fail) {
-      return textResponse(JSON.stringify({ detail: 'The usage limit has been reached' }), 429);
-    }
-    successfulProbeBody = JSON.parse(options.body);
-    return textResponse('event: response.completed\ndata: {"type":"response.completed","response":{"usage":{"input_tokens":5,"output_tokens":1,"total_tokens":6}}}\n\n');
-  };
-  t.after(() => { global.fetch = previousFetch; });
-
-  await assert.rejects(service.translateTitle({ title: 'Open circuit', sourceUrl: '' }), /usage limit/);
-  let circuit = fixture.db.getTranslationCircuit('codex-oauth');
-  const firstDelayMinutes = (new Date(circuit.next_probe_at) - new Date(circuit.updated_at)) / 60_000;
-  assert.ok(firstDelayMinutes >= 14.9 && firstDelayMinutes <= 15.1);
-
-  fixture.db.db.prepare(`UPDATE translation_circuits SET next_probe_at = ? WHERE provider = ?`).run(
-    new Date(Date.now() - 1000).toISOString(),
-    'codex-oauth'
-  );
-  const failedProbe = await service.probeCodex();
-  assert.equal(failedProbe.ok, false);
-  circuit = fixture.db.getTranslationCircuit('codex-oauth');
-  const secondDelayMinutes = (new Date(circuit.next_probe_at) - new Date(circuit.updated_at)) / 60_000;
-  assert.ok(secondDelayMinutes >= 29.9 && secondDelayMinutes <= 30.1);
-
-  fixture.db.db.prepare(`UPDATE translation_circuits SET next_probe_at = ? WHERE provider = ?`).run(
-    new Date(Date.now() - 1000).toISOString(),
-    'codex-oauth'
-  );
-  fail = false;
-  const successfulProbe = await service.probeCodex();
-  assert.equal(successfulProbe.ok, true);
-  assert.equal(fixture.db.getTranslationCircuit('codex-oauth').state, 'closed');
-  assert.equal(successfulProbeBody.input[0].content[0].text, 'Reply OK.');
-  assert.equal(Object.hasOwn(successfulProbeBody, 'max_output_tokens'), false);
-});
-
-test('codex streaming completion usage is persisted and missing usage stays null', async (t) => {
-  const fixture = createCodexFixture(t);
-  const responses = [
-    'event: response.output_text.done\ndata: {"type":"response.output_text.done","text":"标题一"}\n\nevent: response.completed\ndata: {"type":"response.completed","response":{"usage":{"input_tokens":12,"output_tokens":3,"total_tokens":15}}}\n\n',
-    'event: response.output_text.done\ndata: {"type":"response.output_text.done","text":"标题二"}\n\n',
-  ];
-  const previousFetch = global.fetch;
-  global.fetch = async () => textResponse(responses.shift());
-  t.after(() => { global.fetch = previousFetch; });
-
-  const service = new TranslationService(fixture.config, { db: fixture.db });
-  await service.translateTitle({ title: 'One', sourceUrl: '' });
-  await service.translateTitle({ title: 'Two', sourceUrl: '' });
-  const recent = fixture.db.getTranslationUsageSummary('codex-oauth').recent;
-  assert.equal(recent[1].input_tokens, 12);
-  assert.equal(recent[1].output_tokens, 3);
-  assert.equal(recent[1].total_tokens, 15);
-  assert.equal(recent[0].input_tokens, null);
-  assert.equal(recent[0].total_tokens, null);
 });
 
 test('codex chunk translation runs concurrently within the shared request bound and preserves order', async (t) => {
@@ -991,7 +931,7 @@ test('codex chunk translation runs concurrently within the shared request bound 
   };
   t.after(() => { global.fetch = previousFetch; });
 
-  const service = new TranslationService(fixture.config, { db: fixture.db });
+  const service = new TranslationService(fixture.config);
   const translated = await service.translateArticle({
     sourceTitle: 'A long English title for testing',
     sourceUrl: 'https://example.com/chunked',
@@ -1043,7 +983,7 @@ test('codex chunk failure cancels active siblings and does not start queued work
   };
   t.after(() => { global.fetch = previousFetch; });
 
-  const service = new TranslationService(fixture.config, { db: fixture.db });
+  const service = new TranslationService(fixture.config);
   await assert.rejects(service.translateArticleInChunks({
     sourceTitle: 'A long English title for testing',
     sourceUrl: 'https://example.com/chunked',
@@ -1057,17 +997,9 @@ test('codex chunk failure cancels active siblings and does not start queued work
   assert.equal(maximumActive, 3);
   assert.equal(cancelled, 2);
   assert.equal(active, 0);
-  assert.deepEqual(
-    fixture.db
-      .getTranslationUsageSummary('codex-oauth')
-      .recent
-      .map((record) => record.status)
-      .sort(),
-    ['cancelled', 'cancelled', 'error']
-  );
 });
 
-test('codex timeout is recorded as an error rather than caller cancellation', async (t) => {
+test('codex timeout aborts the request', async (t) => {
   const fixture = createCodexFixture(t, { codexTimeoutMs: 10 });
   const previousFetch = global.fetch;
   global.fetch = async (_url, options) => {
@@ -1076,72 +1008,11 @@ test('codex timeout is recorded as an error rather than caller cancellation', as
   };
   t.after(() => { global.fetch = previousFetch; });
 
-  const service = new TranslationService(fixture.config, { db: fixture.db });
+  const service = new TranslationService(fixture.config);
   await assert.rejects(
     service.translateTitle({ title: 'Timeout title', sourceUrl: '' }),
     (error) => error?.name === 'AbortError'
   );
-
-  const usage = fixture.db.getTranslationUsageSummary('codex-oauth');
-  assert.equal(usage.recent[0].status, 'error');
-  assert.equal(fixture.db.getTranslationCircuit('codex-oauth').state, 'closed');
-});
-
-test('queued codex requests recheck an opened circuit before fetching', async (t) => {
-  const fixture = createCodexFixture(t, { translationRequestConcurrency: 1 });
-  const requestPool = new TranslationRequestPool(1);
-  let fetchCount = 0;
-  const previousFetch = global.fetch;
-  global.fetch = async () => {
-    fetchCount += 1;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    return textResponse(JSON.stringify({ detail: 'The usage limit has been reached' }), 429);
-  };
-  t.after(() => { global.fetch = previousFetch; });
-
-  const service = new TranslationService(fixture.config, {
-    db: fixture.db,
-    requestPool,
-  });
-  const settled = await Promise.allSettled([
-    service.translateTitle({ title: 'First title', sourceUrl: '' }),
-    service.translateTitle({ title: 'Second title', sourceUrl: '' }),
-  ]);
-
-  assert.equal(settled[0].status, 'rejected');
-  assert.equal(settled[0].reason.code, 'CODEX_USAGE_LIMIT');
-  assert.equal(settled[1].status, 'rejected');
-  assert.equal(settled[1].reason.code, 'CODEX_CIRCUIT_OPEN');
-  assert.equal(fetchCount, 1);
-  assert.equal(fixture.db.getTranslationCircuit('codex-oauth').failure_count, 1);
-});
-
-test('concurrent codex usage limits retain the longest retry-after without multiplying failures', async (t) => {
-  const fixture = createCodexFixture(t, { translationRequestConcurrency: 2 });
-  let calls = 0;
-  const previousFetch = global.fetch;
-  global.fetch = async () => {
-    calls += 1;
-    const call = calls;
-    await new Promise((resolve) => setTimeout(resolve, call === 1 ? 5 : 15));
-    return new Response(JSON.stringify({ detail: 'The usage limit has been reached' }), {
-      status: 429,
-      headers: call === 2 ? { 'retry-after': '3600' } : {},
-    });
-  };
-  t.after(() => { global.fetch = previousFetch; });
-
-  const service = new TranslationService(fixture.config, { db: fixture.db });
-  const startedAt = Date.now();
-  const settled = await Promise.allSettled([
-    service.translateTitle({ title: 'First title', sourceUrl: '' }),
-    service.translateTitle({ title: 'Second title', sourceUrl: '' }),
-  ]);
-  assert.deepEqual(settled.map((result) => result.status), ['rejected', 'rejected']);
-
-  const circuit = fixture.db.getTranslationCircuit('codex-oauth');
-  assert.equal(circuit.failure_count, 1);
-  assert.ok(new Date(circuit.next_probe_at).getTime() >= startedAt + 3_590_000);
 });
 
 test('queued codex requests resolve OAuth credentials only after admission', async (t) => {
@@ -1168,7 +1039,6 @@ test('queued codex requests resolve OAuth credentials only after admission', asy
   };
   t.after(() => { global.fetch = previousFetch; });
   const service = new TranslationService(fixture.config, {
-    db: fixture.db,
     requestPool,
   });
   const translating = service.translateTitle({ title: 'Queued title', sourceUrl: '' });
@@ -1186,205 +1056,6 @@ test('queued codex requests resolve OAuth credentials only after admission', asy
   assert.equal(await translating, '轮换后标题');
   await blocker;
   assert.equal(authorization, `Bearer ${rotatedAccessToken}`);
-});
-
-test('forced codex probe bypasses a saturated translation pool', async (t) => {
-  const fixture = createCodexFixture(t, { translationRequestConcurrency: 1 });
-  const requestPool = new TranslationRequestPool(1);
-  let releaseBlocker;
-  let markBlockerStarted;
-  const blockerStarted = new Promise((resolve) => {
-    markBlockerStarted = resolve;
-  });
-  const blocker = requestPool.run('codex-oauth', () => {
-    markBlockerStarted();
-    return new Promise((resolve) => {
-      releaseBlocker = resolve;
-    });
-  });
-  await blockerStarted;
-
-  let fetchCount = 0;
-  const previousFetch = global.fetch;
-  global.fetch = async () => {
-    fetchCount += 1;
-    return textResponse(codexSse('OK'));
-  };
-  t.after(() => { global.fetch = previousFetch; });
-  const service = new TranslationService(fixture.config, {
-    db: fixture.db,
-    requestPool,
-  });
-
-  const result = await service.probeCodex({ force: true });
-  assert.equal(result.ok, true);
-  assert.equal(fetchCount, 1);
-  releaseBlocker();
-  await blocker;
-});
-
-test('successful probe does not close a circuit opened by an in-flight translation', async (t) => {
-  const fixture = createCodexFixture(t, { translationRequestConcurrency: 1 });
-  let releaseProbe;
-  let markProbeStarted;
-  const probeStarted = new Promise((resolve) => {
-    markProbeStarted = resolve;
-  });
-  const previousFetch = global.fetch;
-  global.fetch = async (_url, options) => {
-    const prompt = JSON.parse(options.body).input[0].content[0].text;
-    if (prompt === 'Reply OK.') {
-      markProbeStarted();
-      await new Promise((resolve) => {
-        releaseProbe = resolve;
-      });
-      return textResponse(codexSse('OK'));
-    }
-    return textResponse(JSON.stringify({ detail: 'The usage limit has been reached' }), 429);
-  };
-  t.after(() => { global.fetch = previousFetch; });
-  const service = new TranslationService(fixture.config, { db: fixture.db });
-
-  const probe = service.probeCodex({ force: true });
-  await probeStarted;
-  await assert.rejects(
-    service.translateTitle({ title: 'Open while probing', sourceUrl: '' }),
-    /usage limit/
-  );
-  assert.equal(fixture.db.getTranslationCircuit('codex-oauth').state, 'open');
-
-  releaseProbe();
-  const result = await probe;
-  assert.equal(result.ok, false);
-  assert.match(result.error, /circuit changed/);
-  const circuit = fixture.db.getTranslationCircuit('codex-oauth');
-  assert.equal(circuit.state, 'open');
-  assert.equal(circuit.failure_count, 1);
-  assert.equal(circuit.probe_in_progress, 0);
-});
-
-test('manual probe from closed does not block translations and a transient failure restores closed', async (t) => {
-  const fixture = createCodexFixture(t);
-  let releaseFetch;
-  const previousFetch = global.fetch;
-  global.fetch = () => new Promise((resolve) => { releaseFetch = resolve; });
-  t.after(() => { global.fetch = previousFetch; });
-  const service = new TranslationService(fixture.config, { db: fixture.db });
-
-  const probe = service.probeCodex({ force: true });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(fixture.db.getTranslationCircuit('codex-oauth').state, 'closed');
-  releaseFetch(textResponse(JSON.stringify({ error: { message: 'temporary network failure' } }), 500));
-  const result = await probe;
-  assert.equal(result.ok, false);
-  assert.equal(fixture.db.getTranslationCircuit('codex-oauth').state, 'closed');
-});
-
-test('interrupted half-open probe is recoverable immediately after database restart', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'newrss-codex-restart-'));
-  const dbPath = path.join(directory, 'newrss.db');
-  let db = new Database(dbPath);
-  db.openTranslationCircuit('codex-oauth', 'usage limit', new Date().toISOString(), new Date(Date.now() - 1000).toISOString());
-  const claim = db.claimTranslationProbe('codex-oauth', new Date().toISOString());
-  assert.equal(claim.claimed, true);
-  assert.equal(db.getTranslationCircuit('codex-oauth').state, 'half-open');
-  db.db.close();
-
-  db = new Database(dbPath);
-  t.after(() => {
-    db.db.close();
-    fs.rmSync(directory, { recursive: true, force: true });
-  });
-  const recovered = db.getTranslationCircuit('codex-oauth');
-  assert.equal(recovered.state, 'open');
-  assert.ok(recovered.next_probe_at <= new Date().toISOString());
-});
-
-test('expired probe claims are reclaimed without letting the old owner mutate the new claim', (t) => {
-  const fixture = createCodexFixture(t);
-  const oldStartedAt = new Date(Date.now() - 30_000).toISOString();
-  const abandonedBefore = new Date(Date.now() - 20_000).toISOString();
-  const newStartedAt = new Date().toISOString();
-  const initiallyDueAt = new Date(new Date(oldStartedAt).getTime() - 1_000).toISOString();
-
-  for (const scenario of [
-    { provider: 'codex-forced', force: true },
-    { provider: 'codex-scheduled', force: false },
-  ]) {
-    if (!scenario.force) {
-      fixture.db.openTranslationCircuit(
-        scenario.provider,
-        'usage limit',
-        oldStartedAt,
-        initiallyDueAt
-      );
-    }
-    const oldClaim = fixture.db.claimTranslationProbe(
-      scenario.provider,
-      oldStartedAt,
-      scenario.force
-    );
-    assert.equal(oldClaim.claimed, true);
-
-    if (scenario.force) {
-      fixture.db.openTranslationCircuit(
-        scenario.provider,
-        'usage limit',
-        oldStartedAt,
-        initiallyDueAt
-      );
-    }
-    const newClaim = fixture.db.claimTranslationProbe(
-      scenario.provider,
-      newStartedAt,
-      false,
-      abandonedBefore
-    );
-    assert.equal(newClaim.claimed, true);
-    assert.equal(fixture.db.getTranslationCircuit(scenario.provider).last_probe_at, newStartedAt);
-
-    const staleCompletion = fixture.db.completeTranslationProbe(
-      scenario.provider,
-      oldStartedAt,
-      new Date().toISOString()
-    );
-    assert.equal(staleCompletion.completed, false);
-    fixture.db.releaseTranslationProbe(scenario.provider, oldStartedAt, new Date().toISOString());
-    assert.equal(fixture.db.getTranslationCircuit(scenario.provider).probe_in_progress, 1);
-
-    const completion = fixture.db.completeTranslationProbe(
-      scenario.provider,
-      newStartedAt,
-      new Date().toISOString()
-    );
-    assert.equal(completion.completed, true);
-    assert.equal(completion.circuit.state, 'closed');
-  }
-});
-
-test('concurrent manual probe reports that no probe was started', async (t) => {
-  const fixture = createCodexFixture(t);
-  fixture.db.openTranslationCircuit(
-    'codex-oauth', 'usage limit', new Date().toISOString(), new Date(Date.now() - 1000).toISOString()
-  );
-  const firstClaim = fixture.db.claimTranslationProbe('codex-oauth', new Date().toISOString(), true);
-  assert.equal(firstClaim.claimed, true);
-  const service = new TranslationService(fixture.config, { db: fixture.db });
-  const result = await service.probeCodex({ force: true });
-  assert.equal(result.probed, false);
-  assert.equal(result.ok, false);
-});
-
-test('probe claim is released when circuit state persistence fails', async (t) => {
-  const fixture = createCodexFixture(t);
-  const previousFetch = global.fetch;
-  global.fetch = async () => textResponse('event: response.output_text.done\ndata: {"type":"response.output_text.done","text":"OK"}\n\n');
-  t.after(() => { global.fetch = previousFetch; });
-  fixture.db.completeTranslationProbe = () => { throw new Error('state write failed'); };
-  const service = new TranslationService(fixture.config, { db: fixture.db });
-
-  await assert.rejects(service.probeCodex({ force: true }), /state write failed/);
-  assert.equal(fixture.db.getTranslationCircuit('codex-oauth').probe_in_progress, 0);
 });
 
 test('HTML translation plan splits a very large leaf element without dropping its wrapper', () => {
@@ -1520,13 +1191,10 @@ function createCodexFixture(t, overrides = {}) {
       refresh_token: 'refresh-token',
     },
   }));
-  const db = new Database(path.join(directory, 'newrss.db'));
   t.after(() => {
-    db.db.close();
     fs.rmSync(directory, { recursive: true, force: true });
   });
   return {
-    db,
     config: {
       translationProvider: 'codex-oauth',
       codexAuthFile: authFile,

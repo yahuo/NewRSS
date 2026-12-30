@@ -36,31 +36,14 @@ function scheduleRefreshes({
     }
   });
 
-  const runCodexProbe = () => track(async () => {
-    try {
-      const service = feedService.isCodexProvider()
-        ? feedService
-        : readLaterService?.isCodexProvider?.()
-          ? readLaterService
-          : null;
-      if (service) {
-        await service.probeCodex({ force: false });
-      }
-    } catch (error) {
-      console.error(`[codex] automatic probe failed: ${error.message}`);
-    }
-  });
-
   if (config.refreshOnBoot) {
     void runRefresh();
   }
-  void runCodexProbe();
 
   const timers = [];
   if (config.refreshIntervalMinutes > 0) {
     timers.push(setIntervalFn(runRefresh, config.refreshIntervalMinutes * 60 * 1000));
   }
-  timers.push(setIntervalFn(runCodexProbe, 60 * 1000));
 
   const stop = () => {
     if (stopPromise) {
@@ -74,7 +57,7 @@ function scheduleRefreshes({
     return stopPromise;
   };
 
-  return { runRefresh, runCodexProbe, timers, stop };
+  return { runRefresh, timers, stop };
 }
 
 module.exports = { scheduleRefreshes };

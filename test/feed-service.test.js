@@ -9,7 +9,7 @@ const Database = require('../src/db');
 const FeedService = require('../src/feed-service');
 const { stableGuid } = require('../src/utils');
 
-const createService = () => {
+const createService = (configOverrides = {}) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'newrss-feed-service-'));
   const db = new Database(path.join(directory, 'newrss.db'));
   const config = {
@@ -26,6 +26,7 @@ const createService = () => {
     outboundAllowedHosts: ['example.com', 'www.nytimes.com'],
     upstreamProxyUrl: '',
     userAgent: 'NewRSS test',
+    ...configOverrides,
   };
 
   return {
@@ -628,56 +629,95 @@ test('expired translation backoff retries instead of reusing an older translatio
   assert.equal(entry.translation_failure_count, 0);
 });
 
-test('open Codex circuit does not create article-level translation backoff', async (t) => {
-  const { db, directory, service } = createService();
+test('Codex usage-limit error uses ordinary translation failure backoff with retry-after', async (t) => {
+  const authDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'newrss-codex-auth-'));
+  const authFile = path.join(authDirectory, 'auth.json');
+  const payload = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }))
+    .toString('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+  fs.writeFileSync(authFile, JSON.stringify({
+    tokens: {
+      access_token: `header.${payload}.signature`,
+      refresh_token: 'refresh-token',
+    },
+  }));
+  const { db, directory, service } = createService({
+    translationProvider: 'codex-oauth',
+    codexAuthFile: authFile,
+    codexBaseUrl: 'https://codex.example/backend-api/codex',
+    codexModel: 'openai-codex/gpt-5.5',
+    codexTimeoutMs: 5_000,
+    translationChunkMaxWords: 2_000,
+    translateTargetLanguage: 'Simplified Chinese',
+  });
   const originalFetch = global.fetch;
-  global.fetch = async () => new Response(`<article><p>${'English article body. '.repeat(50)}</p></article>`, { status: 200 });
-  t.after(() => {
-    global.fetch = originalFetch;
-    db.db.close();
-    fs.rmSync(directory, { recursive: true, force: true });
-  });
-  service.saveFeed({
-    name: 'CircuitFeed', sourceUrl: 'https://example.com/feed.xml', title: 'Circuit', translateEnabled: true,
-  });
-  const item = { guid: 'circuit-article', title: 'English circuit title', link: 'https://example.com/circuit' };
-  service.parseSourceFeed = async () => ({ title: 'Circuit', items: [item] });
-  service.translationService.shouldTranslate = () => true;
-  service.translationService.translateArticle = async () => {
-    const error = new Error('Codex circuit is open');
-    error.code = 'CODEX_CIRCUIT_OPEN';
-    throw error;
+  let codexCalls = 0;
+  let shouldFailCodex = true;
+  global.fetch = async (url) => {
+    if (String(url).startsWith('https://codex.example/')) {
+      codexCalls += 1;
+      if (shouldFailCodex) {
+        return new Response(JSON.stringify({ detail: 'The usage limit has been reached' }), {
+          status: 429,
+          headers: {
+            'content-type': 'application/json',
+            'retry-after': '21600',
+          },
+        });
+      }
+      return new Response(
+        `event: response.output_text.done\ndata: ${JSON.stringify({
+          type: 'response.output_text.done',
+          text: JSON.stringify({
+            translatedTitle: '中文标题',
+            translatedContentHtml: '<p>中文正文</p>',
+          }),
+        })}\n\n`,
+        { status: 200, headers: { 'content-type': 'text/event-stream' } }
+      );
+    }
+    return new Response(`<article><p>${'English article body. '.repeat(50)}</p></article>`, { status: 200 });
   };
-
-  await service.refreshStoredFeed({ parser: {}, feedName: 'CircuitFeed' });
-  const entry = db.getEntryByFeedAndGuid('CircuitFeed', stableGuid(item));
-  assert.equal(entry.translation_failure_count, 0);
-  assert.equal(entry.translation_retry_after, null);
-});
-
-test('Codex usage-limit error does not create article-level translation backoff', async (t) => {
-  const { db, directory, service } = createService();
-  const originalFetch = global.fetch;
-  global.fetch = async () => new Response(`<article><p>${'English article body. '.repeat(50)}</p></article>`, { status: 200 });
   t.after(() => {
     global.fetch = originalFetch;
     db.db.close();
     fs.rmSync(directory, { recursive: true, force: true });
+    fs.rmSync(authDirectory, { recursive: true, force: true });
   });
+
   service.saveFeed({
     name: 'LimitFeed', sourceUrl: 'https://example.com/feed.xml', title: 'Limit', translateEnabled: true,
   });
   const item = { guid: 'limit-article', title: 'English limit title', link: 'https://example.com/limit' };
+  const sourceGuid = stableGuid(item);
   service.parseSourceFeed = async () => ({ title: 'Limit', items: [item] });
-  service.translationService.shouldTranslate = () => true;
-  service.translationService.translateArticle = async () => {
-    const error = new Error('The usage limit has been reached');
-    error.code = 'CODEX_USAGE_LIMIT';
-    throw error;
-  };
 
-  await service.refreshStoredFeed({ parser: {}, feedName: 'LimitFeed' });
-  const entry = db.getEntryByFeedAndGuid('LimitFeed', stableGuid(item));
-  assert.equal(entry.translation_failure_count, 0);
-  assert.equal(entry.translation_retry_after, null);
+  const startedAt = Date.now();
+  const firstRefresh = await service.refreshStoredFeed({ parser: {}, feedName: 'LimitFeed' });
+  const failedEntry = db.getEntryByFeedAndGuid('LimitFeed', sourceGuid);
+  assert.equal(firstRefresh.items[0].status, 'error');
+  assert.equal(codexCalls, 1);
+  assert.equal(failedEntry.translation_failure_count, 1);
+  assert.match(failedEntry.translation_last_error, /usage limit/);
+  const retryAtMs = new Date(failedEntry.translation_retry_after).getTime();
+  assert.ok(retryAtMs >= startedAt + 21_599_000);
+  assert.ok(retryAtMs <= Date.now() + 21_601_000);
+
+  const backoffRefresh = await service.refreshStoredFeed({ parser: {}, feedName: 'LimitFeed' });
+  assert.equal(backoffRefresh.items[0].status, 'backoff');
+  assert.equal(codexCalls, 1);
+
+  db.db.prepare(`UPDATE entries SET translation_retry_after = ? WHERE feed_name = ? AND source_guid = ?`).run(
+    new Date(Date.now() - 1000).toISOString(), 'LimitFeed', sourceGuid
+  );
+  shouldFailCodex = false;
+  const retryResults = await service.retryDueTranslations();
+  const recoveredEntry = db.getEntryByFeedAndGuid('LimitFeed', sourceGuid);
+  assert.equal(retryResults[0].status, 'ok');
+  assert.equal(codexCalls, 2);
+  assert.equal(recoveredEntry.translation_failure_count, 0);
+  assert.equal(recoveredEntry.translation_retry_after, null);
+  assert.equal(recoveredEntry.translated_title, '中文标题');
 });

@@ -68,40 +68,6 @@ class Database {
         FOREIGN KEY(feed_name) REFERENCES feeds(name) ON DELETE CASCADE
       );
 
-      CREATE TABLE IF NOT EXISTS translation_circuits (
-        provider TEXT PRIMARY KEY,
-        state TEXT NOT NULL,
-        failure_count INTEGER NOT NULL DEFAULT 0,
-        opened_at TEXT,
-        next_probe_at TEXT,
-        last_probe_at TEXT,
-        last_error TEXT,
-        probe_in_progress INTEGER NOT NULL DEFAULT 0,
-        updated_at TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS translation_usage (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        provider TEXT NOT NULL,
-        model TEXT NOT NULL,
-        request_kind TEXT NOT NULL,
-        status TEXT NOT NULL,
-        input_tokens INTEGER,
-        output_tokens INTEGER,
-        total_tokens INTEGER,
-        error TEXT,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS translation_usage_totals (
-        provider TEXT PRIMARY KEY,
-        request_count INTEGER NOT NULL DEFAULT 0,
-        input_tokens INTEGER NOT NULL DEFAULT 0,
-        output_tokens INTEGER NOT NULL DEFAULT 0,
-        total_tokens INTEGER NOT NULL DEFAULT 0,
-        updated_at TEXT NOT NULL
-      );
-
       CREATE TABLE IF NOT EXISTS read_later_jobs (
         id TEXT PRIMARY KEY,
         idempotency_key TEXT NOT NULL UNIQUE,
@@ -122,17 +88,11 @@ class Database {
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
-
-      CREATE INDEX IF NOT EXISTS translation_usage_provider_id_idx
-      ON translation_usage(provider, id DESC);
     `);
 
     this.ensureFeedSchema();
     this.ensureEntrySchema();
-    this.ensureTranslationCircuitSchema();
-    this.ensureTranslationUsageTotals();
     this.ensureIndexes();
-    this.recoverInterruptedTranslationProbes();
     this.recoverInterruptedFeedRefreshes();
     this.recoverInterruptedReadLaterJobs();
 
@@ -526,30 +486,6 @@ class Database {
     }
   }
 
-  ensureTranslationCircuitSchema() {
-    const columns = this.db.prepare(`PRAGMA table_info(translation_circuits)`).all();
-    if (!columns.some((column) => column.name === 'probe_in_progress')) {
-      this.db.exec(`ALTER TABLE translation_circuits ADD COLUMN probe_in_progress INTEGER NOT NULL DEFAULT 0;`);
-    }
-  }
-
-  ensureTranslationUsageTotals() {
-    this.db.exec(`
-      INSERT INTO translation_usage_totals (
-        provider, request_count, input_tokens, output_tokens, total_tokens, updated_at
-      )
-      SELECT provider,
-             COUNT(*),
-             COALESCE(SUM(input_tokens), 0),
-             COALESCE(SUM(output_tokens), 0),
-             COALESCE(SUM(total_tokens), 0),
-             COALESCE(MAX(created_at), CURRENT_TIMESTAMP)
-      FROM translation_usage
-      GROUP BY provider
-      ON CONFLICT(provider) DO NOTHING;
-    `);
-  }
-
   ensureIndexes() {
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS feeds_source_url_idx
@@ -576,18 +512,6 @@ class Database {
       CREATE INDEX IF NOT EXISTS read_later_jobs_status_created_idx
       ON read_later_jobs(status, created_at, id);
     `);
-  }
-
-  recoverInterruptedTranslationProbes() {
-    const now = new Date().toISOString();
-    this.db.prepare(`
-      UPDATE translation_circuits
-      SET state = CASE WHEN state = 'half-open' THEN 'open' ELSE state END,
-          next_probe_at = CASE WHEN state = 'half-open' THEN ? ELSE next_probe_at END,
-          probe_in_progress = 0,
-          updated_at = ?
-      WHERE state = 'half-open' OR probe_in_progress = 1
-    `).run(now, now);
   }
 
   recoverInterruptedFeedRefreshes() {
@@ -1010,194 +934,9 @@ class Database {
       throw error;
     }
   }
-
-  getTranslationCircuit(provider) {
-    return this.db.prepare(`SELECT * FROM translation_circuits WHERE provider = ?`).get(provider) || {
-      provider,
-      state: 'closed',
-      failure_count: 0,
-      opened_at: null,
-      next_probe_at: null,
-      last_probe_at: null,
-      last_error: null,
-      probe_in_progress: 0,
-      updated_at: null,
-    };
-  }
-
-  openTranslationCircuit(provider, error, now, nextProbeAt) {
-    const current = this.getTranslationCircuit(provider);
-    const failureCount = Number(current.failure_count || 0) + 1;
-    this.db.prepare(`
-      INSERT INTO translation_circuits (
-        provider, state, failure_count, opened_at, next_probe_at, last_probe_at, last_error, updated_at
-      ) VALUES (?, 'open', ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(provider) DO UPDATE SET
-        state = 'open',
-        failure_count = excluded.failure_count,
-        opened_at = COALESCE(translation_circuits.opened_at, excluded.opened_at),
-        next_probe_at = excluded.next_probe_at,
-        last_probe_at = excluded.last_probe_at,
-        last_error = excluded.last_error,
-        probe_in_progress = translation_circuits.probe_in_progress,
-        updated_at = excluded.updated_at
-    `).run(provider, failureCount, now, nextProbeAt, current.last_probe_at, String(error || ''), now);
-    return this.getTranslationCircuit(provider);
-  }
-
-  extendTranslationCircuit(provider, error, now, nextProbeAt) {
-    this.db.prepare(`
-      UPDATE translation_circuits
-      SET next_probe_at = CASE
-            WHEN next_probe_at IS NULL OR next_probe_at < ? THEN ?
-            ELSE next_probe_at
-          END,
-          last_error = ?,
-          updated_at = ?
-      WHERE provider = ? AND state = 'open'
-    `).run(nextProbeAt, nextProbeAt, String(error || ''), now, provider);
-    return this.getTranslationCircuit(provider);
-  }
-
-  closeTranslationCircuit(provider, now) {
-    this.db.prepare(`
-      INSERT INTO translation_circuits (provider, state, failure_count, updated_at)
-      VALUES (?, 'closed', 0, ?)
-      ON CONFLICT(provider) DO UPDATE SET
-        state = 'closed', failure_count = 0, opened_at = NULL, next_probe_at = NULL,
-        last_error = NULL, probe_in_progress = 0, updated_at = excluded.updated_at
-    `).run(provider, now);
-    return this.getTranslationCircuit(provider);
-  }
-
-  completeTranslationProbe(provider, probeStartedAt, now) {
-    const result = this.db.prepare(`
-      UPDATE translation_circuits
-      SET state = 'closed', failure_count = 0, opened_at = NULL, next_probe_at = NULL,
-          last_error = NULL, probe_in_progress = 0, updated_at = ?
-      WHERE provider = ?
-        AND last_probe_at = ?
-        AND probe_in_progress = 1
-        AND state IN ('closed', 'half-open')
-    `).run(now, provider, probeStartedAt);
-    return {
-      completed: result.changes === 1,
-      circuit: this.getTranslationCircuit(provider),
-    };
-  }
-
-  claimTranslationProbe(provider, now, force = false, abandonedBefore = null) {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      let circuit = this.getTranslationCircuit(provider);
-      const abandoned =
-        circuit.probe_in_progress &&
-        abandonedBefore &&
-        (!circuit.last_probe_at || circuit.last_probe_at <= abandonedBefore);
-      if (abandoned) {
-        this.db.prepare(`
-          UPDATE translation_circuits
-          SET state = CASE WHEN state = 'half-open' THEN 'open' ELSE state END,
-              next_probe_at = CASE WHEN state = 'half-open' THEN ? ELSE next_probe_at END,
-              probe_in_progress = 0,
-              updated_at = ?
-          WHERE provider = ? AND probe_in_progress = 1
-        `).run(now, now, provider);
-        circuit = this.getTranslationCircuit(provider);
-      }
-
-      const due = force || (circuit.state === 'open' && circuit.next_probe_at && circuit.next_probe_at <= now);
-      if (circuit.probe_in_progress || (!force && circuit.state === 'closed') || !due) {
-        this.db.exec('COMMIT');
-        return { claimed: false, circuit };
-      }
-
-      const probeState = circuit.state === 'closed' ? 'closed' : 'half-open';
-      this.db.prepare(`
-        INSERT INTO translation_circuits (provider, state, failure_count, last_probe_at, probe_in_progress, updated_at)
-        VALUES (?, ?, 0, ?, 1, ?)
-        ON CONFLICT(provider) DO UPDATE SET
-          state = excluded.state,
-          last_probe_at = excluded.last_probe_at,
-          probe_in_progress = 1,
-          updated_at = excluded.updated_at
-      `).run(provider, probeState, now, now);
-      this.db.exec('COMMIT');
-      return { claimed: true, circuit };
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
-  }
-
-  releaseTranslationProbe(provider, probeStartedAt, now) {
-    this.db.prepare(`
-      UPDATE translation_circuits
-      SET probe_in_progress = 0, updated_at = ?
-      WHERE provider = ? AND last_probe_at = ? AND probe_in_progress = 1
-    `).run(now, provider, probeStartedAt);
-  }
-
-  recordTranslationUsage({ provider, model, requestKind, status, usage, error, createdAt }) {
-    const inputTokens = integerOrNull(usage?.inputTokens);
-    const outputTokens = integerOrNull(usage?.outputTokens);
-    const totalTokens = integerOrNull(usage?.totalTokens);
-    this.transaction(() => {
-      this.db.prepare(`
-        INSERT INTO translation_usage (
-          provider, model, request_kind, status, input_tokens, output_tokens, total_tokens, error, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        provider,
-        model,
-        requestKind,
-        status,
-        inputTokens,
-        outputTokens,
-        totalTokens,
-        error ? String(error) : null,
-        createdAt
-      );
-      this.db.prepare(`
-        INSERT INTO translation_usage_totals (
-          provider, request_count, input_tokens, output_tokens, total_tokens, updated_at
-        ) VALUES (?, 1, ?, ?, ?, ?)
-        ON CONFLICT(provider) DO UPDATE SET
-          request_count = translation_usage_totals.request_count + 1,
-          input_tokens = translation_usage_totals.input_tokens + excluded.input_tokens,
-          output_tokens = translation_usage_totals.output_tokens + excluded.output_tokens,
-          total_tokens = translation_usage_totals.total_tokens + excluded.total_tokens,
-          updated_at = excluded.updated_at
-      `).run(provider, inputTokens || 0, outputTokens || 0, totalTokens || 0, createdAt);
-    });
-  }
-
-  getTranslationUsageSummary(provider, limit = 20) {
-    const totals = this.db.prepare(`
-      SELECT request_count, input_tokens, output_tokens, total_tokens
-      FROM translation_usage_totals
-      WHERE provider = ?
-    `).get(provider) || {
-      request_count: 0,
-      input_tokens: 0,
-      output_tokens: 0,
-      total_tokens: 0,
-    };
-    const recent = this.db.prepare(`
-      SELECT * FROM translation_usage
-      WHERE provider = ?
-      ORDER BY id DESC
-      LIMIT ?
-    `).all(provider, limit);
-    return { totals, recent };
-  }
 }
 
 module.exports = Database;
-
-function integerOrNull(value) {
-  return Number.isInteger(value) && value >= 0 ? value : null;
-}
 
 function validateReadLaterJobStatus(status) {
   if (!READ_LATER_JOB_STATUSES.has(status)) {
