@@ -5,6 +5,7 @@ import WebKit
 struct ArticleView: View {
   @Environment(ReaderStore.self) private var store
   @Environment(Presentation.self) private var presentation
+  @Environment(\.locale) private var locale
   let entry: Entry
 
   /// The address the page is given. It is an http one because WebKit keeps a
@@ -14,10 +15,11 @@ struct ArticleView: View {
   private static let appOrigin = URL(string: "http://app.newrss.reader/")
 
   var body: some View {
-    WebView(entryID: entry.id, baseURL: Self.appOrigin, open: presentation.open, store: store) {
+    WebView(entryID: entry.id, locale: locale, baseURL: Self.appOrigin, open: presentation.open, store: store) {
       ArticleHTML.page(
         entry: entry, contentHTML: store.contentHTML(for: entry),
-        dateText: entry.publishedAt.formatted(date: .abbreviated, time: .shortened))
+        dateText: entry.publishedAt.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(locale)),
+        locale: locale)
     }
     #if os(iOS)
       .ignoresSafeArea(edges: .bottom)
@@ -28,14 +30,18 @@ struct ArticleView: View {
       if presentation.browser == nil {
         ToolbarItemGroup {
           if !entry.isSaved {
-            Button(entry.isRead ? "标为未读" : "标为已读", systemImage: entry.isRead ? "circle" : "circle.fill") {
+            Button(
+              LocalizedStringKey(entry.isRead ? "标为未读" : "标为已读"),
+              systemImage: entry.isRead ? "circle" : "circle.fill"
+            ) {
               store.setRead(entry.id, !entry.isRead)
             }
           }
           // Read Later keeps articles; it cannot hold a video.
           if entry.videoID == nil, entry.webURL != nil {
             Button(
-              store.isStarred(entry) ? "取消收藏" : "收藏", systemImage: store.isStarred(entry) ? "star.fill" : "star"
+              LocalizedStringKey(store.isStarred(entry) ? "取消收藏" : "收藏"),
+              systemImage: store.isStarred(entry) ? "star.fill" : "star"
             ) {
               presentation.toggleStar(entry, in: store)
             }
@@ -79,6 +85,7 @@ private enum Subtitles {
 
 private struct WebView: PlatformViewRepresentable {
   let entryID: Int64
+  let locale: Locale
   let baseURL: URL?
   let open: (URL) -> Void
   let store: ReaderStore
@@ -113,9 +120,11 @@ private struct WebView: PlatformViewRepresentable {
     context.coordinator.open = open
     // The subtitle settings take effect on the video that is open.
     let coordinator = context.coordinator
-    guard coordinator.loadedID != entryID || coordinator.loadedAI != store.ai || coordinator.loadedBilingual != store.bilingual
+    guard coordinator.loadedID != entryID || coordinator.loadedLocale != locale || coordinator.loadedAI != store.ai
+      || coordinator.loadedBilingual != store.bilingual
     else { return }
     context.coordinator.loadedID = entryID
+    context.coordinator.loadedLocale = locale
     context.coordinator.loadedAI = store.ai
     context.coordinator.loadedBilingual = store.bilingual
     let scripts = view.configuration.userContentController
@@ -136,6 +145,7 @@ private struct WebView: PlatformViewRepresentable {
   final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
     let store: ReaderStore
     var loadedID: Int64?
+    var loadedLocale: Locale?
     var loadedAI: AIModel?
     var loadedBilingual: Bool?
     /// Shows a page in the built-in browser.
@@ -157,7 +167,7 @@ private struct WebView: PlatformViewRepresentable {
       do {
         return (try await store.translate(lines), nil)
       } catch {
-        return (nil, error.localizedDescription)
+        return (nil, store.localizedDescription(for: error))
       }
     }
 

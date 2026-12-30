@@ -23,11 +23,14 @@ public final class ReaderStore {
   public private(set) var ai = AIModel()
   /// Whether subtitles show the original line above the Chinese one.
   public private(set) var bilingual = false
+  /// The chosen interface language; `.system` follows the OS.
+  public private(set) var language: InterfaceLanguage = .system
   /// Set when an action fails; the UI shows and clears it.
   public var errorMessage: String?
 
   private let database: Database
   private let fetcher: FeedFetcher
+  private let preferredLanguages: () -> [String]
   private var isLoadingIcons = false
   /// The server's ids of the saved articles, by their address.
   private var saved: [String: Int64] = [:]
@@ -39,8 +42,17 @@ public final class ReaderStore {
   var pollInterval = Duration.seconds(2)
   private static let patience = 150
 
-  public init(databasePath: String, fetcher: FeedFetcher = FeedFetcher()) throws {
-    database = try Database(path: databasePath)
+  public convenience init(databasePath: String, fetcher: FeedFetcher = FeedFetcher()) throws {
+    try self.init(databasePath: databasePath, fetcher: fetcher, preferredLanguages: { Locale.preferredLanguages })
+  }
+
+  init(
+    databasePath: String, fetcher: FeedFetcher = FeedFetcher(),
+    preferredLanguages: @escaping () -> [String]
+  ) throws {
+    self.preferredLanguages = preferredLanguages
+    database = try Database(
+      path: databasePath, locale: InterfaceLanguage.system.locale(preferredLanguages: preferredLanguages()))
     self.fetcher = fetcher
     feeds = try database.feeds()
     entries = try database.entries(scope: scope, unreadOnly: unreadOnly)
@@ -50,6 +62,7 @@ public final class ReaderStore {
       baseURL: try database.setting("ai.base-url"), apiKey: try database.setting("ai.api-key"),
       name: try database.setting("ai.model"))
     bilingual = try database.setting("subtitles.bilingual") == "1"
+    language = InterfaceLanguage(rawValue: try database.setting("ui.language")) ?? .system
     saved = try database.saved()
   }
 
@@ -77,10 +90,38 @@ public final class ReaderStore {
     feeds(inFolder: folder).reduce(0) { $0 + $1.unreadCount }
   }
 
+  /// The concrete locale currently in effect (`zh-Hans` or `en`).
+  public var effectiveLocale: Locale {
+    language.locale(preferredLanguages: preferredLanguages())
+  }
+
+  /// Persists the interface language choice. Choosing `.system` clears any
+  /// stored override instead of persisting the resolved system language.
+  public func setLanguage(_ value: InterfaceLanguage) throws {
+    if value == .system {
+      try database.removeSetting("ui.language")
+    } else {
+      try database.setSetting("ui.language", value.rawValue)
+    }
+    language = value
+  }
+
+  /// Formats `error` in the active interface language when it is a `ReaderError`.
+  public func localizedDescription(for error: any Error) -> String {
+    if let readerError = error as? ReaderError {
+      return readerError.localizedDescription(in: effectiveLocale)
+    }
+    return error.localizedDescription
+  }
+
   public var scopeTitle: String {
+    title(for: scope)
+  }
+
+  public func title(for scope: Scope) -> String {
     switch scope {
-    case .all: "全部"
-    case .starred: "收藏"
+    case .all: CoreStrings.string("全部", locale: effectiveLocale)
+    case .starred: CoreStrings.string("收藏", locale: effectiveLocale)
     case .folder(let name): name
     case .feed(let id): feeds.first { $0.id == id }?.title ?? ""
     }
@@ -213,7 +254,7 @@ public final class ReaderStore {
       syncError = nil
     } catch {
       guard server == self.server else { return }
-      syncError = "读不到 Read Later：\(error.localizedDescription)"
+      syncError = CoreStrings.string("读不到 Read Later：\(localizedDescription(for: error))", locale: effectiveLocale)
     }
     if scope == .starred { reloadEntries() }
   }
@@ -240,16 +281,22 @@ public final class ReaderStore {
       for _ in 0..<Self.patience {
         try await Task.sleep(for: pollInterval)
         if let outcome = try await fetcher.outcome(ofJob: job, server: server) {
-          failure = outcome.isEmpty ? nil : outcome
+          switch outcome {
+          case .done: failure = nil
+          case .failed(let reason):
+            failure = reason ?? CoreStrings.string("服务器没有说明原因", locale: effectiveLocale)
+          }
           break
         }
       }
     } catch {
-      failure = error.localizedDescription
+      failure = localizedDescription(for: error)
     }
     await syncSaved()
     saving.remove(address)
-    if let failure { errorMessage = "收藏失败：\(failure)" }
+    if let failure {
+      errorMessage = CoreStrings.string("收藏失败：\(failure)", locale: effectiveLocale)
+    }
   }
 
   /// Deletes an entry from the server's Read Later, for every device.
@@ -442,10 +489,10 @@ public final class ReaderStore {
       switch result {
       case .success(let fetched?): try store(fetched, feedID: feedID)
       case .success(nil): try database.recordNotModified(feedID: feedID)
-      case .failure(let error): try database.recordError(feedID: feedID, message: error.localizedDescription)
+      case .failure(let error): try database.recordError(feedID: feedID, message: localizedDescription(for: error))
       }
     } catch {
-      errorMessage = error.localizedDescription
+      errorMessage = localizedDescription(for: error)
     }
   }
 
@@ -488,6 +535,6 @@ public final class ReaderStore {
   }
 
   private func fail(_ error: any Error) {
-    errorMessage = error.localizedDescription
+    errorMessage = localizedDescription(for: error)
   }
 }

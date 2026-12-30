@@ -79,16 +79,20 @@ public enum ReaderError: LocalizedError, Equatable {
   case noModel
 
   public var errorDescription: String? {
+    localizedDescription(in: InterfaceLanguage.system.locale())
+  }
+
+  public func localizedDescription(in locale: Locale) -> String {
     switch self {
-    case .invalidURL: "地址无效"
-    case .http(let code): "服务器返回 \(code)"
-    case .notAFeed: "内容不是 RSS 或 Atom"
-    case .noFeedFound: "这个地址上没有找到订阅源"
-    case .alreadySubscribed: "已经订阅过了"
-    case .noServer: "先在设置里填写 NewRSS 服务器地址"
-    case .stillSaving: "还在收藏中，稍后再试"
-    case .badReply: "服务器的回复无效"
-    case .noModel: "还没有填写模型名"
+    case .invalidURL: CoreStrings.string("地址无效", locale: locale)
+    case .http(let code): CoreStrings.string("服务器返回 \(code)", locale: locale)
+    case .notAFeed: CoreStrings.string("内容不是 RSS 或 Atom", locale: locale)
+    case .noFeedFound: CoreStrings.string("这个地址上没有找到订阅源", locale: locale)
+    case .alreadySubscribed: CoreStrings.string("已经订阅过了", locale: locale)
+    case .noServer: CoreStrings.string("先在设置里填写 NewRSS 服务器地址", locale: locale)
+    case .stillSaving: CoreStrings.string("还在收藏中，稍后再试", locale: locale)
+    case .badReply: CoreStrings.string("服务器的回复无效", locale: locale)
+    case .noModel: CoreStrings.string("还没有填写模型名", locale: locale)
     }
   }
 }

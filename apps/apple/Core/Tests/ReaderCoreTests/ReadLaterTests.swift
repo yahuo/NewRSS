@@ -76,7 +76,8 @@ private struct Server {
   /// A store subscribed to the feed fixture, which is served by the server's host.
   private func store(_ server: Server) async throws -> ReaderStore {
     StubProtocol.set("\(server.address)/feed.xml", .init(body: Fixtures.rss))
-    let store = try ReaderStore(databasePath: ":memory:", fetcher: StubProtocol.fetcher())
+    let store = try ReaderStore(
+      databasePath: ":memory:", fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
     store.pollInterval = .milliseconds(5)
     try await store.addFeed("\(server.address)/feed.xml")
     return store
@@ -312,7 +313,8 @@ private struct Server {
     server.hold([.init(id: 1, url: "https://example.com/first")])
     let path = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).sqlite").path
     defer { try? FileManager.default.removeItem(atPath: path) }
-    let store = try ReaderStore(databasePath: path, fetcher: StubProtocol.fetcher())
+    let store = try ReaderStore(
+      databasePath: path, fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
 
     for invalid in ["ftp://first.test", "first test"] {
       await #expect(throws: ReaderError.invalidURL) { try await store.setServer(invalid) }
@@ -324,7 +326,8 @@ private struct Server {
     #expect(store.starredCount == 1)
 
     // The address and the list are kept across launches.
-    let reopened = try ReaderStore(databasePath: path, fetcher: StubProtocol.fetcher())
+    let reopened = try ReaderStore(
+      databasePath: path, fetcher: StubProtocol.fetcher(), preferredLanguages: { ["zh-Hans"] })
     #expect(reopened.server == "http://first.test:8787")
     #expect(reopened.starredCount == 1)
 

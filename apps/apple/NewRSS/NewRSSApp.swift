@@ -61,7 +61,7 @@ struct NewRSSApp: App {
         .commands { ReaderCommands(store: try? store.get(), presentation: presentation) }
       Settings {
         if case .success(let store) = store {
-          SettingsView().environment(store).typeface()
+          LocalizedRoot(store: store) { SettingsView() }
         }
       }
     #else
@@ -72,13 +72,44 @@ struct NewRSSApp: App {
   @ViewBuilder private var root: some View {
     switch store {
     case .success(let store):
-      RootView().environment(store).environment(presentation).typeface()
+      LocalizedRoot(store: store) {
+        RootView().environment(presentation)
+      }
     case .failure(let error):
       ContentUnavailableView(
         "无法打开数据库", systemImage: "exclamationmark.triangle", description: Text(error.localizedDescription)
       )
+      .environment(\.locale, InterfaceLanguage.system.locale())
       .typeface()
     }
+  }
+}
+
+private struct LocalizedRoot<Content: View>: View {
+  let store: ReaderStore
+  @ViewBuilder let content: () -> Content
+
+  var body: some View {
+    content()
+      .environment(store)
+      .environment(\.locale, store.effectiveLocale)
+      .typeface()
+  }
+}
+
+enum AppStrings {
+  static func string(_ key: String.LocalizationValue, locale: Locale) -> String {
+    let target = localizedBundle(for: locale)
+    return String(localized: key, bundle: target, locale: locale)
+  }
+
+  private static func localizedBundle(for locale: Locale) -> Bundle {
+    guard let path = Bundle.main.path(forResource: locale.identifier, ofType: "lproj"),
+      let bundle = Bundle(path: path),
+      bundle.path(forResource: "Localizable", ofType: "strings") != nil
+        || bundle.path(forResource: "Localizable", ofType: "stringsdict") != nil
+    else { return .main }
+    return bundle
   }
 }
 
@@ -87,22 +118,30 @@ struct NewRSSApp: App {
     let store: ReaderStore?
     let presentation: Presentation
 
+    private var locale: Locale {
+      store?.effectiveLocale ?? InterfaceLanguage.system.locale()
+    }
+
+    private func text(_ key: String.LocalizationValue) -> String {
+      AppStrings.string(key, locale: locale)
+    }
+
     var body: some Commands {
       CommandGroup(replacing: .newItem) {
-        Button("添加订阅…") { presentation.addingFeed = true }
+        Button(text("添加订阅…")) { presentation.addingFeed = true }
           .keyboardShortcut("n")
         Divider()
-        Button("导入 OPML…") { presentation.importing = true }
-        Button("导出 OPML…") { presentation.exporting = true }
+        Button(text("导入 OPML…")) { presentation.importing = true }
+        Button(text("导出 OPML…")) { presentation.exporting = true }
       }
-      CommandMenu("阅读") {
-        Button("刷新") {
+      CommandMenu(text("阅读")) {
+        Button(text("刷新")) {
           Task { await store?.refreshAll() }
         }
         .keyboardShortcut("r")
-        Button("全部标为已读") { store?.markAllRead() }
+        Button(text("全部标为已读")) { store?.markAllRead() }
           .keyboardShortcut("k", modifiers: [.command, .shift])
-        Button(store?.unreadOnly == false ? "仅显示未读" : "显示全部") {
+        Button(text(store?.unreadOnly == false ? "仅显示未读" : "显示全部")) {
           if let store { store.setUnreadOnly(!store.unreadOnly) }
         }
         .keyboardShortcut("u", modifiers: [.command, .shift])

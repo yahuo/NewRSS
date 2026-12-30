@@ -24,10 +24,10 @@ final class Database {
   private let handle: OpaquePointer
   private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-  init(path: String) throws {
+  init(path: String, locale: Locale = InterfaceLanguage.system.locale()) throws {
     var db: OpaquePointer?
     guard sqlite3_open(path, &db) == SQLITE_OK, let db else {
-      let message = db.map { String(cString: sqlite3_errmsg($0)) } ?? "无法打开数据库"
+      let message = db.map { String(cString: sqlite3_errmsg($0)) } ?? CoreStrings.string("无法打开数据库", locale: locale)
       sqlite3_close(db)
       throw DatabaseError(message: message)
     }
@@ -309,8 +309,16 @@ final class Database {
     try query("SELECT value FROM settings WHERE key = ?", [key]) { $0.string(0) ?? "" }.first ?? ""
   }
 
+  func hasSetting(_ key: String) throws -> Bool {
+    try !query("SELECT 1 FROM settings WHERE key = ?", [key]) { _ in 1 }.isEmpty
+  }
+
   func setSetting(_ key: String, _ value: String) throws {
     try run("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", [key, value])
+  }
+
+  func removeSetting(_ key: String) throws {
+    try run("DELETE FROM settings WHERE key = ?", [key])
   }
 
   // MARK: SQLite

@@ -4,6 +4,7 @@ import SwiftUI
 struct AddFeedSheet: View {
   @Environment(ReaderStore.self) private var store
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.locale) private var locale
 
   @State private var address = ""
   @State private var folder = ""
@@ -45,7 +46,7 @@ struct AddFeedSheet: View {
         }
       }
       .formStyle(.grouped)
-      .navigationTitle("添加订阅")
+      .navigationTitle(AppStrings.string("添加订阅", locale: locale))
       #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
       #endif
@@ -77,7 +78,7 @@ struct AddFeedSheet: View {
         try await store.addFeed(address, folder: folder == Self.newFolderTag ? newFolder : folder)
         dismiss()
       } catch {
-        self.error = error.localizedDescription
+        self.error = store.localizedDescription(for: error)
       }
       isWorking = false
     }

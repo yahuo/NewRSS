@@ -11,7 +11,10 @@ struct EntryListView: View {
       EntryRow(entry: entry, showsFeed: showsFeed, isStarred: store.scope != .starred && store.isStarred(entry))
         .swipeActions(edge: .leading) {
           if !entry.isSaved {
-            Button(entry.isRead ? "未读" : "已读", systemImage: entry.isRead ? "circle.fill" : "checkmark.circle") {
+            Button(
+              LocalizedStringKey(entry.isRead ? "未读" : "已读"),
+              systemImage: entry.isRead ? "circle.fill" : "checkmark.circle"
+            ) {
               store.setRead(entry.id, !entry.isRead)
             }
             .tint(.accentColor)
@@ -19,10 +22,10 @@ struct EntryListView: View {
         }
         .contextMenu {
           if !entry.isSaved {
-            Button(entry.isRead ? "标为未读" : "标为已读") { store.setRead(entry.id, !entry.isRead) }
+            Button(LocalizedStringKey(entry.isRead ? "标为未读" : "标为已读")) { store.setRead(entry.id, !entry.isRead) }
           }
           if entry.videoID == nil, entry.webURL != nil {
-            Button(store.isStarred(entry) ? "取消收藏…" : "收藏") { presentation.toggleStar(entry, in: store) }
+            Button(LocalizedStringKey(store.isStarred(entry) ? "取消收藏…" : "收藏")) { presentation.toggleStar(entry, in: store) }
           }
           if let link = entry.webURL {
             Button("在浏览器中打开") { presentation.open(link) }
@@ -65,7 +68,8 @@ struct EntryListView: View {
         }
       } else if store.entries.isEmpty {
         ContentUnavailableView(
-          store.unreadOnly ? "没有未读" : "没有文章", systemImage: store.unreadOnly ? "checkmark.circle" : "tray")
+          LocalizedStringKey(store.unreadOnly ? "没有未读" : "没有文章"),
+          systemImage: store.unreadOnly ? "checkmark.circle" : "tray")
       }
     }
     .toolbar {
@@ -80,7 +84,7 @@ struct EntryListView: View {
 
   @ViewBuilder private var unreadSwitches: some View {
     Button(
-      store.unreadOnly ? "显示全部" : "仅显示未读",
+      LocalizedStringKey(store.unreadOnly ? "显示全部" : "仅显示未读"),
       systemImage: store.unreadOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle"
     ) {
       store.setUnreadOnly(!store.unreadOnly)
@@ -95,6 +99,7 @@ struct EntryListView: View {
 }
 
 private struct EntryRow: View {
+  @Environment(\.locale) private var locale
   let entry: Entry
   let showsFeed: Bool
   let isStarred: Bool
@@ -151,7 +156,7 @@ private struct EntryRow: View {
   }
 
   private var caption: String {
-    let time = entry.publishedAt.formatted(.relative(presentation: .named))
+    let time = entry.publishedAt.formatted(.relative(presentation: .named).locale(locale))
     return showsFeed ? "\(entry.feedTitle) · \(time)" : time
   }
 }

@@ -92,9 +92,10 @@
 				};
 			};
 			buildConfigurationList = A1000000000000000000000F /* Build configuration list for PBXProject "NewRSS" */;
-			developmentRegion = "zh-Hans";
+			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
+				en,
 				"zh-Hans",
 				Base,
 			);

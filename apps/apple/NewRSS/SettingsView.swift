@@ -7,6 +7,7 @@ import SwiftUI
 struct SettingsView: View {
   @Environment(ReaderStore.self) private var store
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.locale) private var locale
 
   @State private var address = ""
   @State private var isWorking = false
@@ -18,20 +19,48 @@ struct SettingsView: View {
   @State private var aiError: String?
   @State private var models: [String] = []
   @State private var bilingual = false
+  @State private var languageError: String?
   @FocusState private var editing: Field?
 
   private enum Field { case baseURL, apiKey }
 
   #if os(macOS)
-    private static let shortcuts = [
-      ("添加订阅", "⌘N"), ("刷新", "⌘R"), ("全部标为已读", "⇧⌘K"), ("仅显示未读 / 显示全部", "⇧⌘U"),
-      ("收藏 / 取消收藏", "⌘D"), ("设置", "⌘,"),
+    private static let shortcuts: [(id: String, name: LocalizedStringKey, keys: String)] = [
+      ("add", "添加订阅", "⌘N"),
+      ("refresh", "刷新", "⌘R"),
+      ("markAllRead", "全部标为已读", "⇧⌘K"),
+      ("unread", "仅显示未读 / 显示全部", "⇧⌘U"),
+      ("star", "收藏 / 取消收藏", "⌘D"),
+      ("settings", "设置", "⌘,"),
     ]
   #endif
 
   var body: some View {
     Form {
-      Section("订阅") {
+      Section {
+        Picker(
+          "界面语言",
+          selection: Binding(
+            get: { store.language },
+            set: { language in
+              languageError = nil
+              do {
+                try store.setLanguage(language)
+              } catch {
+                languageError = store.localizedDescription(for: error)
+              }
+            })
+        ) {
+          Text("跟随系统").tag(InterfaceLanguage.system)
+          Text(verbatim: "简体中文").tag(InterfaceLanguage.simplifiedChinese)
+          Text(verbatim: "English").tag(InterfaceLanguage.english)
+        }
+      } footer: {
+        if let languageError {
+          Text(languageError).foregroundStyle(.red)
+        }
+      }
+      Section("settings.subscriptions") {
         Button("导入 OPML…") { importing = true }
         Button("导出 OPML…") { exporting = true }
           .disabled(store.feeds.isEmpty)
@@ -103,8 +132,8 @@ struct SettingsView: View {
       }
       #if os(macOS)
         Section("快捷键") {
-          ForEach(Self.shortcuts, id: \.0) { name, keys in
-            LabeledContent(name, value: keys)
+          ForEach(Self.shortcuts, id: \.id) { shortcut in
+            LabeledContent(shortcut.name, value: shortcut.keys)
           }
         }
         Section {
@@ -140,7 +169,7 @@ struct SettingsView: View {
       .frame(width: 460)
       .fixedSize(horizontal: false, vertical: true)
     #else
-      .navigationTitle("设置")
+      .navigationTitle(AppStrings.string("设置", locale: locale))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .confirmationAction) {
@@ -161,7 +190,7 @@ struct SettingsView: View {
     } else if let error = store.syncError {
       Text(error).foregroundStyle(.red)
     } else {
-      Text("已连接，Read Later 里有 \(store.starredCount) 篇。")
+      Text(AppStrings.string("已连接，Read Later 里有 \(store.starredCount) 篇。", locale: locale))
     }
   }
 
@@ -184,7 +213,7 @@ struct SettingsView: View {
       do {
         if bilingual != store.bilingual { try store.setBilingual(bilingual) }
       } catch {
-        aiError = error.localizedDescription
+        aiError = store.localizedDescription(for: error)
         return
       }
       async let server = saveServer()
@@ -203,7 +232,7 @@ struct SettingsView: View {
       address = store.server
       return store.syncError == nil
     } catch {
-      self.error = error.localizedDescription
+      self.error = store.localizedDescription(for: error)
       return false
     }
   }
@@ -219,7 +248,7 @@ struct SettingsView: View {
       return true
     } catch {
       if store.ai != old { ai = store.ai }
-      aiError = error.localizedDescription
+      aiError = store.localizedDescription(for: error)
       return false
     }
   }
