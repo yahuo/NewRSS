@@ -89,10 +89,12 @@ struct SidebarView: View {
             Task { await store.refreshAll() }
           }
         }
-        Menu("更多", systemImage: "ellipsis.circle") {
-          Button("导入 OPML…", systemImage: "square.and.arrow.down") { presentation.importing = true }
-          Button("导出 OPML…", systemImage: "square.and.arrow.up") { presentation.exporting = true }
-        }
+        #if os(macOS)
+          Menu("更多", systemImage: "ellipsis.circle") {
+            Button("导入 OPML…", systemImage: "square.and.arrow.down") { presentation.importing = true }
+            Button("导出 OPML…", systemImage: "square.and.arrow.up") { presentation.exporting = true }
+          }
+        #endif
         Button("添加订阅", systemImage: "plus") { presentation.addingFeed = true }
       }
     }

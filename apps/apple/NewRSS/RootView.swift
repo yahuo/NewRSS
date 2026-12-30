@@ -91,7 +91,9 @@ struct RootView: View {
     } message: {
       Text("收藏存在 NewRSS 服务器上，删除后所有设备都不再有这一篇。")
     }
-    .opmlPanels(importing: $presentation.importing, exporting: $presentation.exporting)
+    #if os(macOS)
+      .opmlPanels(importing: $presentation.importing, exporting: $presentation.exporting)
+    #endif
     .alert("出错了", isPresented: .init(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {
       Button("好") {}
     } message: {
