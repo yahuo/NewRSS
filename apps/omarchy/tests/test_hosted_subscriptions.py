@@ -38,6 +38,8 @@ class HostedServer:
         self.get_release = None  # optional Event to stall GET /api/subscriptions
         self.put_started = threading.Event()
         self.put_release = None  # optional Event to stall PUT /api/subscriptions
+        self.feed_started = threading.Event()
+        self.feed_release = None  # optional Event to stall RSS feed GET
         self.lock = threading.Lock()
         owner = self
 
@@ -105,6 +107,15 @@ class HostedServer:
                         },
                     )
                     return True
+                if mode == "incomplete_read":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", "200")
+                    self.end_headers()
+                    self.wfile.write(b'{"ok":true,"sub')
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return True
                 return False
 
             def do_GET(self):
@@ -126,6 +137,9 @@ class HostedServer:
                     return
                 key = self.path
                 if key in owner.feeds:
+                    owner.feed_started.set()
+                    if owner.feed_release is not None:
+                        owner.feed_release.wait(timeout=5)
                     title, item_title, guid = owner.feeds[key]
                     xml = RSS_TEMPLATE % {
                         "title": title,
@@ -632,6 +646,156 @@ class HostedSubscriptionsTests(unittest.TestCase):
         self.settle()
         self.assertTrue(any(r[1] == "/newrss/api/subscriptions" for r in sub_server.requests))
         self.assertEqual([f["url"] for f in self.ask("state")["feeds"]], [sub_feed])
+
+    def test_resaving_same_url_does_not_overwrite_later_mutation(self):
+        self.server.subscriptions = [{"url": self.feed_a, "title": "Original", "folder": ""}]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+        fid_a = self.ask("state")["feeds"][0]["id"]
+
+        self.server.get_started.clear()
+        self.server.get_release = threading.Event()
+        save_result = {}
+
+        def resave():
+            save_result["reply"] = self.ask("subscriptions_url", url=self.server.sub_url)
+
+        t = threading.Thread(target=resave)
+        t.start()
+        self.assertTrue(self.server.get_started.wait(timeout=3))
+
+        # Complete a rename while the re-save GET is in-flight.
+        self.assertTrue(self.ask("rename", feed=fid_a, title="Updated")["ok"])
+        self.assertEqual(self.ask("state")["feeds"][0]["title"], "Updated")
+
+        # Release stalled GET with the stale pre-rename snapshot.
+        self.server.subscriptions = [{"url": self.feed_a, "title": "Original", "folder": ""}]
+        self.server.get_release.set()
+        t.join(timeout=3)
+        self.assertFalse(t.is_alive())
+        self.assertTrue(save_result["reply"]["ok"])
+        self.assertEqual(self.ask("state")["feeds"][0]["title"], "Updated")
+
+    def test_switching_or_clearing_url_during_add_subscribe_aborts(self):
+        server_b = HostedServer()
+        self.addCleanup(server_b.close)
+        server_b.subscriptions = []
+
+        self.server.subscriptions = [{"url": self.feed_a, "title": "A", "folder": ""}]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+
+        # 1. Switch from A to B while cmd_add is fetching feed_b -> must NOT POST to B.
+        self.server.feed_started.clear()
+        self.server.feed_release = threading.Event()
+        add_result = {}
+
+        def run_add():
+            add_result["reply"] = self.ask("add", input=self.feed_b)
+
+        t = threading.Thread(target=run_add)
+        t.start()
+        self.assertTrue(self.server.feed_started.wait(timeout=3))
+
+        self.assertTrue(self.ask("subscriptions_url", url=server_b.sub_url)["ok"])
+        self.server.feed_release.set()
+        t.join(timeout=3)
+        self.assertFalse(t.is_alive())
+        self.assertFalse(add_result["reply"]["ok"])
+        self.assertEqual(server_b.subscriptions, [])
+        self.assertEqual(self.ask("state")["feeds"], [])
+
+        # 2. Clear URL while cmd_add is fetching -> must NOT insert locally.
+        self.server.feed_release = None
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+        self.server.feed_started.clear()
+        self.server.feed_release = threading.Event()
+        add_result.clear()
+        t2 = threading.Thread(target=run_add)
+        t2.start()
+        self.assertTrue(self.server.feed_started.wait(timeout=3))
+
+        self.assertTrue(self.ask("subscriptions_url", url="")["ok"])
+        self.server.feed_release.set()
+        t2.join(timeout=3)
+        self.assertFalse(t2.is_alive())
+        self.assertFalse(add_result["reply"]["ok"])
+        self.assertEqual([f["url"] for f in self.ask("state")["feeds"]], [self.feed_a])
+
+    def test_inflight_refresh_does_not_corrupt_reused_feed_id_after_switch(self):
+        self.server.subscriptions = [{"url": self.feed_a, "title": "A", "folder": ""}]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+
+        # Stall feed-a fetch during refresh.
+        self.server.feed_started.clear()
+        self.server.feed_release = threading.Event()
+        refresh_thread = threading.Thread(target=self.reader.refresh, kwargs={"wait": True})
+        refresh_thread.start()
+        self.assertTrue(self.server.feed_started.wait(timeout=3))
+
+        # Switch to empty list (deletes id=1), then connect to feed_b (SQLite reuses id=1!).
+        self.server.subscriptions = []
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.assertEqual(self.ask("state")["feeds"], [])
+        self.server.subscriptions = [{"url": self.feed_b, "title": "B", "folder": ""}]
+        # Save URL without stalling feed_b: release after saving? Wait: feed_release stalls all feeds,
+        # so insert feed_b directly via subscriptions_url with feed_release still set on server?
+        # Even cleaner: register feed_b on a second server so its fetch is not stalled.
+        server_b = HostedServer()
+        self.addCleanup(server_b.close)
+        other_b = server_b.register_feed("/other-b.xml", "Other B", "Article Other B", "guid-ob")
+        server_b.subscriptions = [{"url": other_b, "title": "Other B", "folder": ""}]
+        self.assertTrue(self.ask("subscriptions_url", url=server_b.sub_url)["ok"])
+        (feed_b_row,) = self.ask("state")["feeds"]
+        self.assertEqual(feed_b_row["id"], 1)  # rowid reused!
+
+        # Now release old feed_a fetch!
+        self.server.feed_release.set()
+        refresh_thread.join(timeout=3)
+        self.assertFalse(refresh_thread.is_alive())
+        self.settle()
+
+        # Feed B (id=1) must NOT receive Feed A's article!
+        entries = self.ask("entries", scope={"kind": "feed", "value": feed_b_row["id"]})["entries"]
+        self.assertEqual([e["title"] for e in entries], ["Article Other B"])
+
+    def test_duplicate_add_emits_changed_when_remote_removed_another_feed(self):
+        self.server.subscriptions = [
+            {"url": self.feed_a, "title": "A", "folder": ""},
+            {"url": self.feed_b, "title": "B", "folder": ""},
+        ]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+
+        # Another device deletes Feed B on server.
+        self.server.subscriptions = [{"url": self.feed_a, "title": "A", "folder": ""}]
+        self.messages.clear()
+
+        # Re-adding Feed A returns added=0 and full list without Feed B.
+        reply = self.ask("add", input=self.feed_a)
+        self.assertFalse(reply["ok"])
+        self.assertEqual(reply["error"], "已经订阅过了")
+        self.assertEqual([f["url"] for f in self.ask("state")["feeds"]], [self.feed_a])
+        self.assertIn({"event": "changed"}, self.messages)
+
+    def test_incomplete_read_during_refresh_reports_error_and_still_fetches_feeds(self):
+        self.server.subscriptions = [{"url": self.feed_a, "title": "A", "folder": ""}]
+        self.assertTrue(self.ask("subscriptions_url", url=self.server.sub_url)["ok"])
+        self.settle()
+        fid_a = self.ask("state")["feeds"][0]["id"]
+
+        self.server.feeds["/feed-a.xml"] = ("Feed A", "Article After Truncated Sync", "guid-a-trunc")
+        self.server.mode = "incomplete_read"
+        self.messages.clear()
+        self.reader.refresh(wait=True)
+
+        state = self.ask("state")
+        self.assertTrue(state["subscriptions_sync_error"])
+        self.assertTrue(any(m.get("event") == "notice" for m in self.messages))
+        entries = self.ask("entries", scope={"kind": "feed", "value": fid_a})["entries"]
+        self.assertIn("Article After Truncated Sync", {e["title"] for e in entries})
 
 
 if __name__ == "__main__":

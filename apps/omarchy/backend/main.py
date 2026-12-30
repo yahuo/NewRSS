@@ -551,21 +551,34 @@ class Reader:
         if parts.query or parts.fragment or not parts.path.endswith(SUBSCRIPTIONS_SUFFIX):
             raise Failure(self._t("error.subscriptions_url_unsupported"))
         with self.lock:
+            prev_url = self.store.setting("subscriptions_url")
+            gen = self.sub_gen
             self.sub_save_seq += 1
             seq = self.sub_save_seq
         try:
             _, subscriptions = self._call_subscriptions("GET", url)
         except net.FetchError as error:
             raise Failure(self._t("error.subscriptions_sync", error=self._error_text(error))) from None
-        stale = False
-        with self.lock:
-            if self.sub_save_seq != seq:
-                stale = True
-            else:
-                added_ids = self.store.sync_feeds(subscriptions, subscriptions_url=url)
-                self.sub_gen += 1
-                self.subscriptions_sync_error = ""
-        if stale:
+        stale_url = False
+        added_ids = []
+        if url == prev_url:
+            with self.sub_write_lock:
+                with self.lock:
+                    if self.sub_save_seq != seq:
+                        stale_url = True
+                    elif self.sub_gen == gen:
+                        added_ids = self.store.sync_feeds(subscriptions, subscriptions_url=url)
+                        self.sub_gen += 1
+                        self.subscriptions_sync_error = ""
+        else:
+            with self.lock:
+                if self.sub_save_seq != seq:
+                    stale_url = True
+                else:
+                    added_ids = self.store.sync_feeds(subscriptions, subscriptions_url=url)
+                    self.sub_gen += 1
+                    self.subscriptions_sync_error = ""
+        if stale_url:
             raise Failure(self._t("error.subscriptions_url_changed"))
         if added_ids:
             threading.Thread(target=self.refresh, kwargs={"feed_ids": added_ids, "wait": True}, daemon=True).start()
@@ -603,6 +616,9 @@ class Reader:
     def cmd_add(self, request):
         """Subscribes to one feed, or to every feed of an OPML list."""
         folder = str(request.get("folder") or "").strip()
+        with self.lock:
+            start_sub_url = self.store.setting("subscriptions_url")
+            start_save_seq = self.sub_save_seq
         result = net.subscribe(str(request.get("input") or ""))
         if "feed" in result:
             fetched = result["feed"]
@@ -612,7 +628,10 @@ class Reader:
             with self.sub_write_lock:
                 with self.lock:
                     sub_url = self.store.setting("subscriptions_url")
+                    save_seq = self.sub_save_seq
                     gen = self.sub_gen
+                if save_seq != start_save_seq or sub_url != start_sub_url:
+                    raise Failure(self._t("error.subscriptions_url_changed"))
                 if not sub_url:
                     with self.lock:
                         feed_id = self.store.insert_feed(url, title, feed["site_url"], folder)
@@ -645,8 +664,7 @@ class Reader:
             if feed_id is not None and (feed_id in added_ids or added_count > 0):
                 threading.Thread(target=self._load_icons, daemon=True).start()
             if added_count == 0:
-                if added_ids:
-                    self.emit({"event": "changed"})
+                self.emit({"event": "changed"})
                 raise Failure(self._t("error.already_subscribed"))
             return {"feed": feed_id}
         items = []
@@ -665,7 +683,10 @@ class Reader:
         with self.sub_write_lock:
             with self.lock:
                 sub_url = self.store.setting("subscriptions_url")
+                save_seq = self.sub_save_seq
                 gen = self.sub_gen
+            if save_seq != start_save_seq or sub_url != start_sub_url:
+                raise Failure(self._t("error.subscriptions_url_changed"))
             if not sub_url:
                 added = 0
                 with self.lock:
@@ -687,8 +708,7 @@ class Reader:
         if added_ids:
             threading.Thread(target=self.refresh, kwargs={"feed_ids": added_ids, "wait": True}, daemon=True).start()
         if added_count == 0:
-            if added_ids:
-                self.emit({"event": "changed"})
+            self.emit({"event": "changed"})
             raise Failure(self._t("error.already_subscribed"))
         return {"added": added_count}
 
@@ -816,6 +836,9 @@ class Reader:
                     state, result = done.result()
                     error_text = (self._error_text(result) or type(result).__name__) if isinstance(result, Exception) else None
                     with self.lock:
+                        current = self.store.feed(state["id"])
+                        if current is None or current["url"] != state["url"]:
+                            continue
                         if error_text is not None:
                             self.store.record_error(state["id"], error_text)
                         elif result is None:
@@ -859,7 +882,9 @@ class Reader:
                 for feed, icon in zip(missing, icons):
                     if icon is not None:
                         with self.lock:
-                            self.store.set_icon(feed["id"], icon)
+                            current = self.store.feed(feed["id"])
+                            if current is not None and current["url"] == feed["url"]:
+                                self.store.set_icon(feed["id"], icon)
             self.emit({"event": "changed"})
         finally:
             self.loading_icons.release()

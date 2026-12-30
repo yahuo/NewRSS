@@ -1,5 +1,6 @@
 """Fetching feeds, finding the feed behind an address and finding site logos."""
 
+import http.client
 import json
 import os
 import re
@@ -96,7 +97,7 @@ def get(url, etag=None, modified=None, accept=ACCEPT, limit=LIMIT):
         if error.code == 304:
             return None
         raise FetchError("HTTP %d" % error.code, error.code) from None
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, http.client.HTTPException) as error:
         reason = str(getattr(error, "reason", None) or error)
         raise (FetchError(reason) if reason else _error("error.network")) from None
 
@@ -133,7 +134,7 @@ def call(method, url, payload=None, token=None, timeout=TIMEOUT, expected_status
         finally:
             error.close()
         raise FetchError(message, error.code) from None
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
         reason = str(getattr(error, "reason", None) or error)
         raise (FetchError(reason) if reason else _error("error.network")) from None
     except ValueError:
