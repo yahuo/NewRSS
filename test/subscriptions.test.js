@@ -13,7 +13,7 @@ process.env.DEFAULT_FEED_URL = '';
 process.env.REFRESH_ON_BOOT = 'false';
 
 const { app, db, feedService } = require('../src/server');
-const { parseOpml, parseSubscriptionsOpml, renderSubscriptionsOpml } = require('../src/opml');
+const { parseOpml, parseSubscriptionsOpml } = require('../src/opml');
 
 let server;
 let baseUrl;
@@ -347,18 +347,15 @@ test('OPML export and import round-trip special characters, Chinese, slash folde
   assert.match(opmlResponse.headers.get('content-type'), /text\/x-opml/i);
   const xml = await opmlResponse.text();
 
-  // Round-trip through parseSubscriptionsOpml preserves every field verbatim.
+  // Round-trip through both parseSubscriptionsOpml and parseOpml preserves every field verbatim.
   assert.deepEqual(parseSubscriptionsOpml(xml), items);
-
-  // Also compatible with src/opml.js parseOpml for non-spaced folders and escaped content.
-  const regularOnlyXml = renderSubscriptionsOpml(items.slice(0, 2));
   assert.deepEqual(
-    parseOpml(regularOnlyXml).map((entry) => ({
+    parseOpml(xml).map((entry) => ({
       url: entry.sourceUrl,
       title: entry.title,
       folder: entry.folder,
     })),
-    items.slice(0, 2)
+    items
   );
 
   // Nested folders flatten to the closest enclosing folder, matching the reader clients.
@@ -399,13 +396,45 @@ test('OPML export and import round-trip special characters, Chinese, slash folde
     },
   ]);
 
-  // Invalid OPML or OPML containing a bad URL is rejected as a whole with 400.
+  // Invalid OPML, malformed XML, or OPML containing an empty/invalid feed outline is rejected as a whole with 400.
   const invalidXml = await fetch(`${baseUrl}/api/subscriptions/import`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ opmlXml: '<opml version="2.0"></opml>' }),
   });
   assert.equal(invalidXml.status, 400);
+
+  const malformedXml = await fetch(`${baseUrl}/api/subscriptions/import`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ opmlXml: '<opml><body>' }),
+  });
+  assert.equal(malformedXml.status, 400);
+  assert.equal((await malformedXml.json()).ok, false);
+
+  const blankUrlInOpml = await fetch(`${baseUrl}/api/subscriptions/import`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      opmlXml: `<opml version="2.0"><body>
+        <outline text="Good" xmlUrl="https://example.com/would-leak-blank.xml" />
+        <outline type="rss" text="Blank URL" xmlUrl="   " />
+      </body></opml>`,
+    }),
+  });
+  assert.equal(blankUrlInOpml.status, 400);
+
+  const missingUrlRssInOpml = await fetch(`${baseUrl}/api/subscriptions/import`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      opmlXml: `<opml version="2.0"><body>
+        <outline text="Good" xmlUrl="https://example.com/would-leak-missing.xml" />
+        <outline type="rss" text="Missing URL" />
+      </body></opml>`,
+    }),
+  });
+  assert.equal(missingUrlRssInOpml.status, 400);
 
   const badUrlInOpml = await fetch(`${baseUrl}/api/subscriptions/import`, {
     method: 'POST',
@@ -419,6 +448,8 @@ test('OPML export and import round-trip special characters, Chinese, slash folde
   });
   assert.equal(badUrlInOpml.status, 400);
   const currentUrls = (await (await fetch(`${baseUrl}/api/subscriptions`)).json()).subscriptions.map((s) => s.url);
+  assert.equal(currentUrls.includes('https://example.com/would-leak-blank.xml'), false);
+  assert.equal(currentUrls.includes('https://example.com/would-leak-missing.xml'), false);
   assert.equal(currentUrls.includes('https://example.com/would-leak.xml'), false);
 });
 
