@@ -300,12 +300,14 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(known["title"], "服务器上的 <i>标题</i>")
         article = self.ask("article", entry=newest["id"])["article"]
         self.assertEqual(
-            (article["url"], article["blocks"], article["starred"], article["video"]),
-            ("https://example.com/a?b=1&c=2", [{"type": "html", "html": "<p>saved text 3</p>"}], True, False),
+            (article["url"], article["blocks"], article["text"], article["starred"], article["video"]),
+            ("https://example.com/a?b=1&c=2", [{"type": "html", "html": "<p>saved text 3</p>"}], "saved text 3", True, False),
         )
         # The feed carries two of the three: the oldest is read on the server.
-        (block,) = self.ask("article", entry=old["id"])["article"]["blocks"]
+        old_article = self.ask("article", entry=old["id"])["article"]
+        (block,) = old_article["blocks"]
         self.assertIn('<a href="%s/articles/1">' % self.server.url, block["html"])
+        self.assertEqual(old_article["text"], "")
         self.assertEqual(old["title"], "https://example.com/old")
         # The entry of the subscribed feed with a saved address carries the mark.
         self.assertEqual([entry["starred"] for entry in self.entries()], [True, False, False])

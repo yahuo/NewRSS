@@ -108,10 +108,12 @@ class Reader:
         with self.lock:
             entry = self.store.entry(request.get("entry"))
             saved = self.store.saved()
+            server = self.store.setting("server")
         if entry is None:
             raise Failure("文章不存在")
         content_html = entry.pop("content_html")
         blocks = article.blocks(content_html, entry["url"])
+        text = "" if entry["id"] < 0 and content_html == _read_later_fallback(server, -entry["id"]) else article.plain_text(content_html)
         image = entry["image"] if net.is_web(entry["image"]) else ""
         # The feed's own picture leads the article unless the text already shows pictures.
         if not entry["video"] and any(block["type"] == "image" for block in blocks):
@@ -119,7 +121,7 @@ class Reader:
         # The window writes the id into the page that plays the video.
         video = entry["video"] if valid_video_id(entry["video"]) else ""
         entry.update(
-            blocks=blocks, text=article.plain_text(content_html), image=image, video=bool(video), video_id=video,
+            blocks=blocks, text=text, image=image, video=bool(video), video_id=video,
             starred=self._is_saved(entry["url"], saved), url=entry["url"] if net.is_web(entry["url"]) else "",
         )
         return {"article": entry}
@@ -340,8 +342,7 @@ class Reader:
                     "author": text.get("author"),
                     "summary": text.get("summary") or "",
                     # An item the feed no longer carries is read on the server.
-                    "content_html": text.get("content_html")
-                    or '<p><a href="%s/articles/%d">在 NewRSS 上阅读全文</a></p>' % (escape(server), number),
+                    "content_html": text.get("content_html") or _read_later_fallback(server, number),
                     "image_url": text.get("image_url"),
                     "published_at": parse_date(str(item.get("sourcePublishedAt") or item.get("refreshedAt") or ""))
                     or time.time(),
@@ -534,6 +535,10 @@ class Reader:
             return net.icon(feed["url"], feed["site_url"])
         except Exception:
             return None
+
+
+def _read_later_fallback(server, number):
+    return '<p><a href="%s/articles/%d">在 NewRSS 上阅读全文</a></p>' % (escape(server), number)
 
 
 def _address(url):
