@@ -121,15 +121,27 @@ Window {
     property int sidebarCursor: 0
     property int listCursor: -1
 
-    property string notice: ""
+    property string noticeText: ""
+    property string noticeKey: ""
+    property var noticeParams: null
+    property int noticeCount: -1
     property bool noticeIsError: false
+    readonly property string notice: noticeKey
+      ? (noticeCount >= 0 ? I18n.plural(noticeKey, noticeCount, noticeParams) : I18n.t(noticeKey, noticeParams))
+      : noticeText
     property var prompt: null           // { title, field, choices, done }
     property int promptCursor: 0
     property bool settingsOpen: false
     property int settingsSection: 0
     // How the last try of the translating service went.
-    property string aiStatus: ""
-    property bool aiFailed: false
+    property string aiState: ""         // "", "testing", "ok", "test_failed", "error"
+    property string aiError: ""
+    readonly property bool aiFailed: aiState === "test_failed" || aiState === "error"
+    readonly property string aiStatus: aiState === "testing" ? I18n.t("settings.ai.testing")
+      : aiState === "ok" ? I18n.t("settings.ai.test_ok")
+      : aiState === "test_failed" ? I18n.t("settings.ai.test_failed", { error: aiError })
+      : aiState === "error" ? aiError
+      : ""
     property int aiTry: 0
     // The models the service typed into the settings offers, the address and
     // key they were asked with, and the one the keys are on.
@@ -247,8 +259,29 @@ Window {
     }
 
     function say(text, isError) {
-      notice = text
+      noticeKey = ""
+      noticeParams = null
+      noticeCount = -1
+      noticeText = text
       noticeIsError = !!isError
+      noticeTimer.restart()
+    }
+
+    function sayKey(key, params) {
+      noticeText = ""
+      noticeKey = key
+      noticeParams = params || null
+      noticeCount = -1
+      noticeIsError = false
+      noticeTimer.restart()
+    }
+
+    function sayPlural(key, count) {
+      noticeText = ""
+      noticeKey = key
+      noticeParams = null
+      noticeCount = count
+      noticeIsError = false
       noticeTimer.restart()
     }
 
@@ -422,24 +455,25 @@ Window {
     function add() {
       askFor(I18n.t("prompt.add_feed"), "", function(text) {
         if (!text.trim()) return
-        say(I18n.t("notice.adding"))
+        sayKey("notice.adding")
         ask("add", { input: text, folder: scope.kind === "folder" ? scope.value : "" }, function(reply) {
-          say(reply.added ? I18n.plural("notice.added_count", reply.added) : I18n.t("notice.added_one"))
+          if (reply.added) sayPlural("notice.added_count", reply.added)
+          else sayKey("notice.added_one")
           reload()
         })
       })
     }
 
     function importOpml(file) {
-      say(I18n.t("notice.importing"))
+      sayKey("notice.importing")
       ask("add", { input: decodeURIComponent(String(file).replace(/^file:\/\//, "")) }, function(reply) {
-        say(I18n.plural("notice.imported_count", reply.added))
+        sayPlural("notice.imported_count", reply.added)
         reload()
       })
     }
 
     function exportOpml() {
-      ask("export", {}, function(reply) { say(I18n.t("notice.exported", { path: reply.path })) })
+      ask("export", {}, function(reply) { sayKey("notice.exported", { path: reply.path }) })
     }
 
     function rename() {
@@ -590,7 +624,7 @@ Window {
       var index = indexOfEntry(id)
       if (!(index >= 0 ? entryModel.get(index).starred : shownStarred)) {
         ask("star", { entry: id, starred: true }, function() {
-          say(I18n.t("notice.saving_read_later"))
+          sayKey("notice.saving_read_later")
           reload()
         }, function(error) {
           say(error, true)
@@ -600,7 +634,7 @@ Window {
       }
       confirm(I18n.t("confirm.remove_read_later"), function() {
         ask("star", { entry: id, starred: false }, function() {
-          say(I18n.t("notice.removed_read_later"))
+          sayKey("notice.removed_read_later")
           if (id < 0 && id === shown) {
             // It was read from there.
             article = null
@@ -627,7 +661,7 @@ Window {
     function copyLink() {
       if (!article || !article.url) return
       backend.copy(article.url)
-      say(I18n.t("notice.copied_link"))
+      sayKey("notice.copied_link")
     }
 
     function copyArticle() {
@@ -637,7 +671,7 @@ Window {
       var full = title && body ? title + "\n\n" + body : (title || body)
       if (!full) return
       backend.copy(full)
-      say(I18n.t("notice.copied_article"))
+      sayKey("notice.copied_article")
     }
 
     function copySelection() {
@@ -729,8 +763,8 @@ Window {
       aiModel.text = ai.model
       aiModels = []
       aiModelsOf = ""
-      aiStatus = ""
-      aiFailed = false
+      aiState = ""
+      aiError = ""
       if (edit) editSection()
     }
 
@@ -782,7 +816,7 @@ Window {
         server = reply.url
         serverField.text = reply.url
         if (pageScope.activeFocus) root.forceActiveFocus()
-        say(reply.url ? I18n.t("notice.server_saved") : I18n.t("notice.server_cleared"))
+        sayKey(reply.url ? "notice.server_saved" : "notice.server_cleared")
       })
     }
 
@@ -791,8 +825,8 @@ Window {
     function saveAI() {
       aiTry += 1
       var attempt = aiTry
-      aiFailed = false
-      aiStatus = ""
+      aiState = ""
+      aiError = ""
       ask("ai", { base_url: aiAddress.text, api_key: aiKey.text, model: aiModel.text }, function(reply) {
         ai = reply.ai
         aiAddress.text = ai.base_url
@@ -800,17 +834,17 @@ Window {
         aiModel.text = ai.model
         if (pageScope.activeFocus) root.forceActiveFocus()
         if (!ai.base_url) return
-        aiStatus = I18n.t("settings.ai.testing")
+        aiState = "testing"
         ask("translate", { items: [{ id: "s1", text: "Hello." }] }, function() {
-          if (attempt === aiTry) aiStatus = I18n.t("settings.ai.test_ok")
+          if (attempt === aiTry) aiState = "ok"
         }, function(error) {
           if (attempt !== aiTry) return
-          aiFailed = true
-          aiStatus = I18n.t("settings.ai.test_failed", { error: error })
+          aiError = error
+          aiState = "test_failed"
         })
       }, function(error) {
-        aiFailed = true
-        aiStatus = error
+        aiError = error
+        aiState = "error"
       })
     }
 
@@ -985,7 +1019,12 @@ Window {
     Timer {
       id: noticeTimer
       interval: 6000
-      onTriggered: root.notice = ""
+      onTriggered: {
+        root.noticeText = ""
+        root.noticeKey = ""
+        root.noticeParams = null
+        root.noticeCount = -1
+      }
     }
 
     // Feeds are fetched when the window opens, then every quarter of an hour.
