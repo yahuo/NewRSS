@@ -33,6 +33,22 @@
         }
       }
     },
+    "RSS、网站或 YouTube 频道地址" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feed, site, or YouTube URL"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RSS、网站或 YouTube 频道地址"
+          }
+        }
+      }
+    },
     "Read Later 里还没有文章" : {
       "localizations" : {
         "en" : {
@@ -49,18 +65,18 @@
         }
       }
     },
-    "RSS、网站或 YouTube 频道地址" : {
+    "YouTube 支持频道地址、@handle 和播放列表地址。填 OPML 地址会订阅其中全部订阅源。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Feed, site, or YouTube URL"
+            "value" : "Supports YouTube channel URLs, @handles, and playlists. Entering an OPML URL subscribes to all feeds in it."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "RSS、网站或 YouTube 频道地址"
+            "value" : "YouTube 支持频道地址、@handle 和播放列表地址。填 OPML 地址会订阅其中全部订阅源。"
           }
         }
       }
@@ -78,22 +94,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "订阅"
-          }
-        }
-      }
-    },
-    "YouTube 支持频道地址、@handle 和播放列表地址。填 OPML 地址会订阅其中全部订阅源。" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Supports YouTube channel URLs, @handles, and playlists. Entering an OPML URL subscribes to all feeds in it."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "YouTube 支持频道地址、@handle 和播放列表地址。填 OPML 地址会订阅其中全部订阅源。"
           }
         }
       }
@@ -147,38 +147,6 @@
         }
       }
     },
-    "中英双语" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bilingual"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "中英双语"
-          }
-        }
-      }
-    },
-    "仅中文" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chinese Only"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅中文"
-          }
-        }
-      }
-    },
     "仅显示未读" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -209,6 +177,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仅显示未读 / 显示全部"
+          }
+        }
+      }
+    },
+    "仅译文" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Translation Only"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅译文"
           }
         }
       }
@@ -365,6 +349,22 @@
         }
       }
     },
+    "双语" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bilingual"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "双语"
+          }
+        }
+      }
+    },
     "取消" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -433,23 +433,6 @@
         }
       }
     },
-    "取消订阅…" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unsubscribe…"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "取消订阅…"
-          }
-        }
-      }
-    },
     "取消订阅“%@”？" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -463,6 +446,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "取消订阅“%@”？"
+          }
+        }
+      }
+    },
+    "取消订阅…" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unsubscribe…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消订阅…"
           }
         }
       }
@@ -535,18 +535,18 @@
         }
       }
     },
-    "填好后，看 YouTube 视频时自动显示中文字幕。使用 OpenAI 兼容接口。" : {
+    "填好后，看 YouTube 视频时自动翻译字幕。使用 OpenAI 兼容接口。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Automatically shows Chinese subtitles on YouTube videos. Uses an OpenAI-compatible API."
+            "value" : "Automatically translates subtitles on YouTube videos. Uses an OpenAI-compatible API."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "填好后，看 YouTube 视频时自动显示中文字幕。使用 OpenAI 兼容接口。"
+            "value" : "填好后，看 YouTube 视频时自动翻译字幕。使用 OpenAI 兼容接口。"
           }
         }
       }
@@ -568,8 +568,23 @@
         }
       }
     },
+    "字幕" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Subtitles"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "字幕"
+          }
+        }
+      }
+    },
     "字幕样式" : {
-      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -581,6 +596,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "字幕样式"
+          }
+        }
+      }
+    },
+    "字幕翻译失败：{error}，点击重试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Subtitle translation failed: {error}. Click to retry"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "字幕翻译失败：{error}，点击重试"
           }
         }
       }
@@ -1313,18 +1344,34 @@
         }
       }
     },
-    "看 YouTube 视频时自动显示中文字幕，用播放器的字幕按钮开关。" : {
+    "目标语言" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Automatically shows Chinese subtitles on YouTube videos. Toggle them with the player's captions button."
+            "value" : "Target Language"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "看 YouTube 视频时自动显示中文字幕，用播放器的字幕按钮开关。"
+            "value" : "目标语言"
+          }
+        }
+      }
+    },
+    "看 YouTube 视频时自动翻译字幕，用播放器的字幕按钮开关。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatically translates subtitles on YouTube videos. Toggle them with the player's captions button."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "看 YouTube 视频时自动翻译字幕，用播放器的字幕按钮开关。"
           }
         }
       }
@@ -1396,6 +1443,22 @@
         }
       }
     },
+    "跟随系统（%@）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Follow System (%@)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "跟随系统（%@）"
+          }
+        }
+      }
+    },
     "还没有收藏" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1447,18 +1510,18 @@
         }
       }
     },
-    "选仅中文时，还没有译文的字幕先显示原文。" : {
+    "选仅译文时，还没有译文的字幕先显示原文。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "When set to Chinese Only, lines without a translation show the original text until translated."
+            "value" : "When set to Translation Only, lines without a translation show the original text until translated."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选仅中文时，还没有译文的字幕先显示原文。"
+            "value" : "选仅译文时，还没有译文的字幕先显示原文。"
           }
         }
       }

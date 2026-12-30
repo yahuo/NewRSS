@@ -18,6 +18,7 @@ struct SettingsView: View {
   @State private var isTryingAI = false
   @State private var aiError: String?
   @State private var models: [String] = []
+  @State private var subtitleLanguage: SubtitleLanguage = .system
   @State private var bilingual = false
   @State private var languageError: String?
   @FocusState private var editing: Field?
@@ -123,12 +124,21 @@ struct SettingsView: View {
         .labeledContentStyle(OneLine())
       #endif
       Section {
-        Picker("字幕样式", selection: $bilingual) {
-          Text("仅中文").tag(false)
-          Text("中英双语").tag(true)
+        Picker("目标语言", selection: $subtitleLanguage) {
+          Text(AppStrings.string("跟随系统（\(store.systemSubtitleLanguage.nativeName)）", locale: locale))
+            .tag(SubtitleLanguage.system)
+          ForEach(SubtitleLanguage.supported) { language in
+            Text(verbatim: language.nativeName).tag(language)
+          }
         }
+        Picker("字幕样式", selection: $bilingual) {
+          Text("仅译文").tag(false)
+          Text("双语").tag(true)
+        }
+      } header: {
+        Text("字幕")
       } footer: {
-        Text("选仅中文时，还没有译文的字幕先显示原文。")
+        Text("选仅译文时，还没有译文的字幕先显示原文。")
       }
       #if os(macOS)
         Section("快捷键") {
@@ -150,6 +160,7 @@ struct SettingsView: View {
     .onAppear {
       address = store.server
       ai = store.ai
+      subtitleLanguage = store.subtitleLanguage
       bilingual = store.bilingual
     }
     .onChange(of: ai.baseURL) {
@@ -200,9 +211,9 @@ struct SettingsView: View {
     } else if isTryingAI {
       Text("正在试译…")
     } else if store.ai.baseURL.isEmpty {
-      Text("填好后，看 YouTube 视频时自动显示中文字幕。使用 OpenAI 兼容接口。")
+      Text("填好后，看 YouTube 视频时自动翻译字幕。使用 OpenAI 兼容接口。")
     } else {
-      Text("看 YouTube 视频时自动显示中文字幕，用播放器的字幕按钮开关。")
+      Text("看 YouTube 视频时自动翻译字幕，用播放器的字幕按钮开关。")
     }
   }
 
@@ -211,6 +222,7 @@ struct SettingsView: View {
   private func finish() {
     Task {
       do {
+        if subtitleLanguage != store.subtitleLanguage { try store.setSubtitleLanguage(subtitleLanguage) }
         if bilingual != store.bilingual { try store.setBilingual(bilingual) }
       } catch {
         aiError = store.localizedDescription(for: error)
