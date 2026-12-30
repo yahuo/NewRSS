@@ -124,7 +124,7 @@ Window {
         ["s", "收藏 / 取消收藏"], ["o", "打开原文"], ["v", "播放 / 停止视频"]] },
       { title: "文章", keys: [
         ["j / k", "滚动"], ["空格", "翻页"], ["Enter", "打开原文 / 播放视频"], ["s", "收藏 / 取消收藏"],
-        ["y", "复制链接"], ["h", "回到列表"]] }
+        ["y", "复制链接"], ["Y", "复制全文"], ["h", "回到列表"]] }
     ]
 
     property int lastRequest: 0
@@ -146,6 +146,10 @@ Window {
       if (prompt !== null && prompt.choices) { promptKey(event); return }
       if (settingsOpen) { settingsKey(event); return }
       event.accepted = true
+      if (event.matches(StandardKey.Copy)) {
+        if (!modal) copySelection()
+        return
+      }
       switch (event.key) {
       case Qt.Key_Escape: back(); return
       case Qt.Key_Tab: cycle(1); return
@@ -578,6 +582,22 @@ Window {
       say("已复制链接")
     }
 
+    function copyArticle() {
+      if (!article) return
+      var title = (article.title || "").trim()
+      var body = article.text || ""
+      var full = title && body ? title + "\n\n" + body : (title || body)
+      if (!full) return
+      backend.copy(full)
+      say("已复制全文")
+    }
+
+    function copySelection() {
+      var text = articlePane.selectedText()
+      if (!text) return
+      backend.copy(text)
+    }
+
     function ago(time, from) {
       if (!time) return ""
       var seconds = from - time
@@ -812,6 +832,7 @@ Window {
       else if (text === "A") markAllRead()
       else if (text === "s") toggleStar(target())
       else if (text === "y") copyLink()
+      else if (text === "Y") copyArticle()
       else if (text === "o") openOriginal(target())
       else if (text === "v") play(target())
       else if (text === ",") openSettings()

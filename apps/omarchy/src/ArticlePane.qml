@@ -18,6 +18,8 @@ Item {
   readonly property bool full: player.item !== null && player.item.isFullScreen
   // What the window was before that.
   property int windowed: Window.Windowed
+  // The title or body block that currently owns a text selection.
+  property TextEdit selectionOwner: null
   readonly property color dim: Qt.darker(theme.foreground, 1.4)
   readonly property int margin: 28
   // What rich text has no property for. The line height is a share of the
@@ -32,7 +34,10 @@ Item {
   signal linkActivated(string url)
   signal playRequested()
 
-  onArticleChanged: if (!article || article.id !== playingId) playingId = 0
+  onArticleChanged: {
+    clearSelection()
+    if (!article || article.id !== playingId) playingId = 0
+  }
   // Full screen, the keys are the player's, as they are in a browser.
   onFullChanged: {
     var window = Window.window
@@ -44,6 +49,29 @@ Item {
       window.visibility = windowed
       reader.forceActiveFocus()
     }
+  }
+
+  function mixed(text) {
+    return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(
+      /[\u2e80-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]+/g,
+      function(run) { return "<span style=\"font-family:'LXGW WenKai'\">" + run + "</span>" })
+  }
+
+  function claimSelection(item) {
+    if (selectionOwner && selectionOwner !== item) selectionOwner.deselect()
+    selectionOwner = item
+  }
+
+  function clearSelection() {
+    if (selectionOwner) {
+      selectionOwner.deselect()
+      selectionOwner = null
+    }
+  }
+
+  function selectedText() {
+    if (!selectionOwner || selectionOwner.selectionStart === selectionOwner.selectionEnd) return ""
+    return selectionOwner.selectedText.replace(/\u2029/g, "\n").replace(/\u2028/g, "\n")
   }
 
   function scrollBy(distance) {
@@ -65,9 +93,28 @@ Item {
     id: page
     anchors.fill: parent
     clip: true
+    // Dragging selects text rather than flicking the page; wheel and touchpad scroll it.
+    interactive: false
     contentWidth: width
     contentHeight: column.height + root.margin * 2
     boundsBehavior: Flickable.StopAtBounds
+
+    WheelHandler {
+      acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+      onWheel: function(event) {
+        var delta = event.pixelDelta.y !== 0
+          ? event.pixelDelta.y
+          : event.angleDelta.y / 120 * Qt.styleHints.wheelScrollLines * 24
+        root.scrollBy(-delta)
+      }
+    }
+
+    MouseArea {
+      width: page.width
+      height: Math.max(page.height, page.contentHeight)
+      z: -1
+      onPressed: root.clearSelection()
+    }
 
     Column {
       id: column
@@ -77,12 +124,34 @@ Item {
       spacing: 14
       visible: root.article !== null
 
-      FontText {
+      TextEdit {
+        id: titleText
         width: parent.width
-        value: root.article ? root.article.title : ""
-        wrapMode: Text.Wrap
+        textFormat: TextEdit.RichText
+        text: root.article ? root.mixed(root.article.title) : ""
+        wrapMode: TextEdit.Wrap
+        color: theme.foreground
+        selectionColor: Qt.alpha(theme.accent, 0.4)
+        selectedTextColor: theme.foreground
+        font.family: "JetBrainsMono Nerd Font"
         font.pixelSize: Sizes.display
         font.bold: true
+        readOnly: true
+        selectByMouse: true
+        persistentSelection: true
+        activeFocusOnPress: false
+        cursorVisible: false
+        onSelectionStartChanged: if (selectionStart !== selectionEnd) root.claimSelection(titleText)
+        onSelectionEndChanged: if (selectionStart !== selectionEnd) root.claimSelection(titleText)
+
+        TapHandler {
+          acceptedButtons: Qt.LeftButton
+          onPressedChanged: if (pressed) root.claimSelection(titleText)
+        }
+
+        HoverHandler {
+          cursorShape: Qt.IBeamCursor
+        }
       }
 
       FontText {
@@ -156,20 +225,35 @@ Item {
           height: isPicture ? picture.height : words.height
           visible: !isPicture || picture.status === Image.Ready
 
-          Text {
+          TextEdit {
             id: words
             visible: !block.isPicture
             width: parent.width
-            textFormat: Text.RichText
+            textFormat: TextEdit.RichText
             text: block.isPicture ? "" : root.sheet + block.modelData.html
-            wrapMode: Text.Wrap
+            wrapMode: TextEdit.Wrap
             color: theme.foreground
+            selectionColor: Qt.alpha(theme.accent, 0.4)
+            selectedTextColor: theme.foreground
             font.family: "JetBrainsMono Nerd Font"
             font.pixelSize: Sizes.heading
+            readOnly: true
+            selectByMouse: true
+            persistentSelection: true
+            activeFocusOnPress: false
+            cursorVisible: false
             onLinkActivated: function(link) { root.linkActivated(link) }
+            onSelectionStartChanged: if (selectionStart !== selectionEnd) root.claimSelection(words)
+            onSelectionEndChanged: if (selectionStart !== selectionEnd) root.claimSelection(words)
+            Component.onDestruction: if (root.selectionOwner === words) root.selectionOwner = null
+
+            TapHandler {
+              acceptedButtons: Qt.LeftButton
+              onPressedChanged: if (pressed) root.claimSelection(words)
+            }
 
             HoverHandler {
-              cursorShape: words.hoveredLink ? Qt.PointingHandCursor : Qt.ArrowCursor
+              cursorShape: words.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor
             }
           }
 

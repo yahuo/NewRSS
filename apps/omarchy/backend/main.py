@@ -110,7 +110,8 @@ class Reader:
             saved = self.store.saved()
         if entry is None:
             raise Failure("文章不存在")
-        blocks = article.blocks(entry.pop("content_html"), entry["url"])
+        content_html = entry.pop("content_html")
+        blocks = article.blocks(content_html, entry["url"])
         image = entry["image"] if net.is_web(entry["image"]) else ""
         # The feed's own picture leads the article unless the text already shows pictures.
         if not entry["video"] and any(block["type"] == "image" for block in blocks):
@@ -118,7 +119,7 @@ class Reader:
         # The window writes the id into the page that plays the video.
         video = entry["video"] if valid_video_id(entry["video"]) else ""
         entry.update(
-            blocks=blocks, image=image, video=bool(video), video_id=video,
+            blocks=blocks, text=article.plain_text(content_html), image=image, video=bool(video), video_id=video,
             starred=self._is_saved(entry["url"], saved), url=entry["url"] if net.is_web(entry["url"]) else "",
         )
         return {"article": entry}
