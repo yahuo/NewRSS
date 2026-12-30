@@ -12,6 +12,7 @@ NewRSS 是一个面向 `Reeder` 等 RSS 阅读器的自托管 Reader View 工具
 - 目录分组
 - OPML 导入
 - OPML 导出
+- 托管阅读器订阅列表（多端共享与 OPML 导出，不触发服务端抓取）
 - 自动刷新
 - 抓取失败状态展示
 - 代理支持
@@ -43,6 +44,8 @@ NewRSS 是一个面向 `Reeder` 等 RSS 阅读器的自托管 Reader View 工具
 - 全部刷新：`POST /refresh`
 - OPML 导入：`POST /api/opml/import`
 - OPML 导出：`GET /opml.xml`
+- 托管订阅列表：`GET /api/subscriptions`、`POST /api/subscriptions`、`PUT /api/subscriptions`、`DELETE /api/subscriptions?url=...`
+- 托管订阅 OPML 导入/导出：`POST /api/subscriptions/import`、`GET /subscriptions.opml`
 
 新增或更新源时，可以额外传 `title` 作为管理页、OPML 和输出 Feed 使用的显示标题；新源留空时默认使用 `name`，更新现有源时留空会保留当前标题，后续刷新也不会用上游 RSS 标题覆盖它。也可以传 `translateEnabled: true`，让后续刷新自动把英文正文翻译成中文；没有配置翻译 provider 时会保留原文。
 
@@ -175,6 +178,26 @@ NewRSS 按当前自用场景保持**无登录、无 API Token**，并继续监�
 /opml.xml
 /opml.xml?folder=TECH
 ```
+
+## 托管阅读器订阅列表
+
+与上方由服务端抓取、抽取正文并重发布的「源列表」（`feeds` 表、`/opml.xml`、`/api/opml/import`）不同，托管订阅列表（`subscriptions` 表）只保存和返回阅读器订阅的全部地址（例如 YouTube 频道、普通 RSS 以及本服务生成的 `/feeds/*.xml`），供多个阅读器共用同一份列表。服务端**绝不会**抓取、刷新或翻译托管订阅列表里的地址。
+
+接口：
+
+- 读取列表：`GET /api/subscriptions` → `{ ok, subscriptions: [{ url, title, folder }] }`（按加入顺序稳定排序）
+- 合并新增：`POST /api/subscriptions`，请求体 `{ subscriptions: [{ url, title, folder }] }`；只添加不存在的 `url`，已存在的保持原标题和文件夹不变，返回 `{ ok, added, subscriptions }`
+- 批量更新：`PUT /api/subscriptions`，请求体格式相同；只更新已存在 `url` 的 `title` 和 `folder`，不新建，返回 `{ ok, updated, subscriptions }`
+- 删除单条：`DELETE /api/subscriptions?url=<URL编码后的地址>`；不存在也返回成功（`deleted: 0`），返回 `{ ok, deleted, subscriptions }`
+- OPML 导入：`POST /api/subscriptions/import`，请求体 `{ opmlXml }`；只添加不存在的 `url`，嵌套文件夹取最靠近订阅的那一层，返回 `{ ok, added, total, subscriptions }`
+- OPML 导出：`GET /subscriptions.opml`，按文件夹分组输出标准 OPML
+
+规则说明：
+
+- `url` 去首尾空白，只接受 `http` / `https`，允许局域网和内网主机名；其余按原文保存和比较，不做规范化
+- `title` 为空时默认使用 `url`
+- `folder` 是单个名称而非路径，去首尾空白后原样保存，名称中的 `/` 不会被拆分或改写
+- 单次最多 2000 条，沿用 JSON 大小限制和同源写保护；整批校验通过后在同一事务内写入，任一条不合法则整批返回 `400` 且不改数据
 
 ## Read Later
 
@@ -508,6 +531,7 @@ It pulls original RSS feeds, fetches article pages, extracts readable content wi
 - Folder grouping
 - OPML import
 - OPML export
+- Hosted reader subscriptions (shared across readers without server-side fetching)
 - Automatic refresh
 - Refresh error visibility
 - Proxy support
@@ -538,6 +562,8 @@ The default mode is “extract original content, no server-side translation”:
 - Refresh all feeds: `POST /refresh`
 - Import OPML: `POST /api/opml/import`
 - Export OPML: `GET /opml.xml`
+- Hosted reader subscriptions: `GET /api/subscriptions`, `POST /api/subscriptions`, `PUT /api/subscriptions`, `DELETE /api/subscriptions?url=...`
+- Hosted subscriptions OPML import/export: `POST /api/subscriptions/import`, `GET /subscriptions.opml`
 
 When creating or updating a feed, you can additionally send `title` as the display title used by the admin page, OPML, and the generated feed. A new feed defaults to `name` when the title is blank; an existing feed keeps its current title when the value is blank, and refreshes do not overwrite it with the upstream RSS title. You can also send `translateEnabled: true` to automatically translate English article content on future refreshes; if no translation provider is configured, the original content is kept.
 
@@ -663,6 +689,26 @@ You can also call:
 /opml.xml
 /opml.xml?folder=TECH
 ```
+
+## Hosted Reader Subscriptions
+
+Unlike the server-fetched feed list (`feeds` table, `/opml.xml`, `/api/opml/import`), hosted reader subscriptions (`subscriptions` table) store the full list of URLs subscribed by reader apps (such as YouTube channels, ordinary RSS feeds, and NewRSS's own `/feeds/*.xml`). They are strictly separate: the server only stores and returns them and **never** fetches, refreshes, or translates URLs in this list.
+
+Endpoints:
+
+- List: `GET /api/subscriptions` → `{ ok, subscriptions: [{ url, title, folder }] }` (stable insertion order)
+- Merge new items: `POST /api/subscriptions` with `{ subscriptions: [{ url, title, folder }] }`; inserts only missing `url` entries without modifying existing ones, returns `{ ok, added, subscriptions }`
+- Update existing items: `PUT /api/subscriptions` with the same payload shape; updates `title` and `folder` for existing `url` entries without creating new ones, returns `{ ok, updated, subscriptions }`
+- Delete one item: `DELETE /api/subscriptions?url=<percent-encoded-url>`; succeeds with `deleted: 0` when absent, returns `{ ok, deleted, subscriptions }`
+- Import OPML: `POST /api/subscriptions/import` with `{ opmlXml }`; inserts only missing `url` entries, flattens nested folders to the closest enclosing folder, returns `{ ok, added, total, subscriptions }`
+- Export OPML: `GET /subscriptions.opml`, standard OPML grouped by folder
+
+Validation rules:
+
+- `url` is trimmed and must use `http` or `https`; private/LAN hostnames are allowed; the trimmed URL is stored and compared verbatim without normalization
+- `title` defaults to `url` when empty
+- `folder` is a flat name rather than a path; it is trimmed and stored verbatim, keeping `/` characters intact
+- Up to 2000 items per request under the existing JSON size limit and mutation guard; writes run in one transaction and reject the entire batch with `400` if any item is invalid
 
 ## Read Later
 

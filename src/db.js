@@ -115,6 +115,14 @@ class Database {
         completed_at TEXT
       );
 
+      CREATE TABLE IF NOT EXISTS subscriptions (
+        url TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        folder TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
       CREATE INDEX IF NOT EXISTS translation_usage_provider_id_idx
       ON translation_usage(provider, id DESC);
     `);
@@ -429,6 +437,29 @@ class Database {
       WHERE name = ?
     `);
 
+    this.listSubscriptionsStmt = this.db.prepare(`
+      SELECT url, title, folder
+      FROM subscriptions
+      ORDER BY created_at ASC, rowid ASC
+    `);
+
+    this.insertSubscriptionIfMissingStmt = this.db.prepare(`
+      INSERT INTO subscriptions (url, title, folder, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(url) DO NOTHING
+    `);
+
+    this.updateSubscriptionStmt = this.db.prepare(`
+      UPDATE subscriptions
+      SET title = ?, folder = ?, updated_at = ?
+      WHERE url = ?
+    `);
+
+    this.deleteSubscriptionStmt = this.db.prepare(`
+      DELETE FROM subscriptions
+      WHERE url = ?
+    `);
+
     this.normalizeStoredFolders();
   }
 
@@ -638,6 +669,65 @@ class Database {
 
   deleteFeed(name) {
     return this.deleteFeedStmt.run(name);
+  }
+
+  listSubscriptions() {
+    return this.listSubscriptionsStmt.all().map((row) => ({
+      url: row.url,
+      title: row.title,
+      folder: row.folder || '',
+    }));
+  }
+
+  addSubscriptions(items, now = new Date().toISOString()) {
+    return this.transaction(() => {
+      let added = 0;
+      for (const item of items) {
+        const result = this.insertSubscriptionIfMissingStmt.run(
+          item.url,
+          item.title,
+          item.folder,
+          now,
+          now
+        );
+        added += Number(result.changes || 0);
+      }
+      return {
+        added,
+        subscriptions: this.listSubscriptions(),
+      };
+    });
+  }
+
+  updateSubscriptions(items, now = new Date().toISOString()) {
+    return this.transaction(() => {
+      const updatedUrls = new Set();
+      for (const item of items) {
+        const result = this.updateSubscriptionStmt.run(
+          item.title,
+          item.folder,
+          now,
+          item.url
+        );
+        if (Number(result.changes || 0) > 0) {
+          updatedUrls.add(item.url);
+        }
+      }
+      return {
+        updated: updatedUrls.size,
+        subscriptions: this.listSubscriptions(),
+      };
+    });
+  }
+
+  deleteSubscription(url) {
+    return this.transaction(() => {
+      const result = this.deleteSubscriptionStmt.run(url);
+      return {
+        deleted: Number(result.changes || 0),
+        subscriptions: this.listSubscriptions(),
+      };
+    });
   }
 
   upsertEntry(entry) {

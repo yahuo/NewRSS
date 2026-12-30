@@ -204,6 +204,65 @@ test('database migrates legacy feeds and entries without deleting their data', (
     db.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'read_later_jobs'`).get().name,
     'read_later_jobs'
   );
+  assert.equal(
+    db.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'subscriptions'`).get().name,
+    'subscriptions'
+  );
+  const added = db.addSubscriptions([
+    { url: 'https://example.com/sub.xml', title: 'Sub', folder: 'AI / ML' },
+  ]);
+  assert.equal(added.added, 1);
+  assert.deepEqual(db.listSubscriptions(), [
+    { url: 'https://example.com/sub.xml', title: 'Sub', folder: 'AI / ML' },
+  ]);
+});
+
+test('subscriptions preserve insertion order, slash folder names, and survive reopen untouched', (t) => {
+  const fixture = createFixture(t);
+  let db = fixture.db;
+
+  const first = db.addSubscriptions([
+    { url: 'https://example.com/one.xml', title: 'One', folder: 'AI / ML' },
+    { url: 'https://example.com/two.xml', title: 'Two', folder: 'Tech/News' },
+  ], '2026-07-23T01:00:00.000Z');
+  assert.equal(first.added, 2);
+
+  const second = db.addSubscriptions([
+    { url: 'https://example.com/one.xml', title: 'Changed', folder: 'Other' },
+    { url: 'https://example.com/three.xml', title: 'Three', folder: '' },
+  ], '2026-07-23T02:00:00.000Z');
+  assert.equal(second.added, 1);
+  assert.deepEqual(second.subscriptions, [
+    { url: 'https://example.com/one.xml', title: 'One', folder: 'AI / ML' },
+    { url: 'https://example.com/two.xml', title: 'Two', folder: 'Tech/News' },
+    { url: 'https://example.com/three.xml', title: 'Three', folder: '' },
+  ]);
+
+  const updated = db.updateSubscriptions([
+    { url: 'https://example.com/one.xml', title: 'One Renamed', folder: 'Deep / Learning' },
+    { url: 'https://example.com/missing.xml', title: 'Missing', folder: 'None' },
+  ], '2026-07-23T03:00:00.000Z');
+  assert.equal(updated.updated, 1);
+  assert.deepEqual(updated.subscriptions.map((item) => item.url), [
+    'https://example.com/one.xml',
+    'https://example.com/two.xml',
+    'https://example.com/three.xml',
+  ]);
+
+  db = fixture.reopen();
+  assert.deepEqual(db.listSubscriptions(), [
+    { url: 'https://example.com/one.xml', title: 'One Renamed', folder: 'Deep / Learning' },
+    { url: 'https://example.com/two.xml', title: 'Two', folder: 'Tech/News' },
+    { url: 'https://example.com/three.xml', title: 'Three', folder: '' },
+  ]);
+
+  const deleted = db.deleteSubscription('https://example.com/two.xml');
+  assert.equal(deleted.deleted, 1);
+  assert.equal(db.deleteSubscription('https://example.com/two.xml').deleted, 0);
+  assert.deepEqual(db.listSubscriptions().map((item) => item.url), [
+    'https://example.com/one.xml',
+    'https://example.com/three.xml',
+  ]);
 });
 
 test('database restart recovers interrupted feeds and jobs without deleting durable history', (t) => {
