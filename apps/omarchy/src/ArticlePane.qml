@@ -19,6 +19,17 @@ Item {
   // What the window was before that.
   property int windowed: Window.Windowed
   readonly property color dim: Qt.darker(theme.foreground, 1.4)
+  // On Wayland fractional scaling, Screen.devicePixelRatio reports the integer
+  // output scale while Window.devicePixelRatio carries the actual buffer scale.
+  readonly property real pixelRatio: root.Window.window && root.Window.window.devicePixelRatio > 0
+    ? root.Window.window.devicePixelRatio : 1
+  // Smallest logical pixel step that lands on whole physical pixels (e.g. 4 at 1.25x).
+  readonly property int pixelStep: {
+    for (let step = 1; step <= 12; step++) {
+      if (Math.abs(step * pixelRatio - Math.round(step * pixelRatio)) < 0.001) return step
+    }
+    return 1
+  }
   readonly property int margin: 28
   // What rich text has no property for. The line height is a share of the
   // font's own line, which is already a third more than its size.
@@ -96,8 +107,13 @@ Item {
       Rectangle {
         id: frame
         visible: root.article !== null && root.article.video
-        width: parent.width
-        height: Math.round(width * 9 / 16)
+        x: Math.round((parent.width - width) / 2)
+        width: parent.width > 0
+          ? Math.max(root.pixelStep, Math.floor(parent.width / root.pixelStep) * root.pixelStep) : 0
+        height: width > 0
+          ? Math.max(root.pixelStep, Math.round(width * 9 / 16 / root.pixelStep) * root.pixelStep) : 0
+        // Avoid a half-pixel sliver of the cover showing beside the snapped player.
+        opacity: root.playing ? 0 : 1
         radius: theme.radius
         color: Qt.alpha(theme.foreground, 0.06)
         clip: true
@@ -204,9 +220,17 @@ Item {
 
     Loader {
       id: player
+      // Keep the web view on whole physical pixels so Qt Quick does not resample its texture.
+      readonly property point origin: {
+        void(root.x); void(root.y); void(root.width); void(root.height)
+        if (root.parent) { void(root.parent.x); void(root.parent.y) }
+        if (root.Window.window) { void(root.Window.window.width); void(root.Window.window.height) }
+        return screen.mapToItem(null, 0, 0)
+      }
+      function snap(value) { return Math.round(value * root.pixelRatio) / root.pixelRatio }
       parent: root.full ? root.Window.contentItem : screen
-      x: root.full ? 0 : column.x + frame.x
-      y: root.full ? 0 : column.y + frame.y - page.contentY
+      x: root.full ? 0 : snap(origin.x + column.x + frame.x) - origin.x
+      y: root.full ? 0 : snap(origin.y + column.y + frame.y - page.contentY) - origin.y
       width: root.full ? parent.width : frame.width
       height: root.full ? parent.height : frame.height
       active: root.playing
