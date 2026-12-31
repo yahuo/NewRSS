@@ -207,3 +207,33 @@ async function waitFor(readValue) {
   }
   throw new Error('timed out waiting for server state');
 }
+
+test('backfill route reruns empty entries and reports 404 for unknown feeds', async () => {
+  const missing = await fetch(`${baseUrl}/api/feeds/no-such-feed/backfill`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(missing.status, 404);
+
+  const originalBackfill = feedService.backfillFeedEntries;
+  const calls = [];
+  feedService.backfillFeedEntries = async (options) => {
+    calls.push(options);
+    return { processed: 2, succeeded: 1, failed: 1, remaining: 5 };
+  };
+  try {
+    const response = await fetch(`${baseUrl}/api/feeds/Economist/backfill`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ limit: 10 }),
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.ok, true);
+    assert.deepEqual(body.result, { processed: 2, succeeded: 1, failed: 1, remaining: 5 });
+    assert.deepEqual(calls, [{ feedName: 'Economist', limit: 10 }]);
+  } finally {
+    feedService.backfillFeedEntries = originalBackfill;
+  }
+});

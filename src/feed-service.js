@@ -358,10 +358,13 @@ class FeedService {
     };
   }
 
-  async processFeedItem({ item, feedName, sourceUrl, translateEnabled, refreshedAt }) {
+  async processFeedItem({ item, feedName, sourceUrl, translateEnabled, refreshedAt, entryId }) {
     const normalizedItem = normalizeFeedItem(item, sourceUrl);
     const sourceGuid = stableGuid(normalizedItem);
-    const existingEntry = this.db.getEntryByFeedAndGuid(feedName, sourceGuid);
+    const existingEntry = entryId
+      ? this.db.getEntryById(entryId)
+      : this.db.getEntryByFeedAndGuid(feedName, sourceGuid);
+    const entryGuid = existingEntry?.source_guid || sourceGuid;
     const itemUrl = normalizedItem.link || sourceUrl;
     const rawSourceContentHtml = sanitizeHtml(
       normalizedItem['content:encoded'] || normalizedItem.content || normalizedItem.contentSnippet || '',
@@ -412,7 +415,7 @@ class FeedService {
         existingExtractedContentHtml !== extractedContentHtml
       );
       if (contentChanged) {
-        this.db.clearEntryTranslationFailure(feedName, sourceGuid);
+        this.db.clearEntryTranslationFailure(feedName, entryGuid);
         translationStateReset = true;
       }
       const translationBackoffActive =
@@ -468,7 +471,7 @@ class FeedService {
         (existingEntry.translation_provider || '') === translationProvider;
 
       if (!displayChanged && metadataUnchanged) {
-        this.db.touchEntryRefresh(feedName, sourceGuid, {
+        this.db.touchEntryRefresh(feedName, entryGuid, {
           refreshStatus: 'ok',
           refreshError: '',
           refreshedAt,
@@ -477,7 +480,7 @@ class FeedService {
       } else {
         this.db.upsertEntry({
           feedName,
-          sourceGuid,
+          sourceGuid: entryGuid,
           sourceUrl: itemUrl,
           sourceTitle,
           sourceAuthor,
@@ -501,11 +504,11 @@ class FeedService {
         this.db.bumpFeedContentRevision(feedName, refreshedAt);
       }
       if (!translationBackoffActive) {
-        this.db.clearEntryTranslationFailure(feedName, sourceGuid);
+        this.db.clearEntryTranslationFailure(feedName, entryGuid);
       }
 
       return {
-        guid: sourceGuid,
+        guid: entryGuid,
         status: translationBackoffActive ? 'backoff' : 'ok',
         title: displayTitle,
         retryAfter: translationBackoffActive ? existingEntry.translation_retry_after : null,
@@ -522,7 +525,7 @@ class FeedService {
 
       this.db.upsertEntry({
         feedName,
-        sourceGuid,
+        sourceGuid: entryGuid,
         sourceUrl: itemUrl,
         sourceTitle: resolvedSourceTitle || normalizedItem.title || existingEntry?.source_title || itemUrl || 'Untitled',
         sourceAuthor: normalizedItem.creator || normalizedItem.author || existingEntry?.source_author || '',
@@ -549,11 +552,11 @@ class FeedService {
 
       if (error.translationFailure) {
         const retryAfter = nextTranslationRetryAt(translationStateReset ? null : existingEntry, refreshedAt, error.retryAfter);
-        this.db.recordEntryTranslationFailure(feedName, sourceGuid, publicError, refreshedAt, retryAfter);
+        this.db.recordEntryTranslationFailure(feedName, entryGuid, publicError, refreshedAt, retryAfter);
       }
 
       return {
-        guid: sourceGuid,
+        guid: entryGuid,
         status: 'error',
         title: normalizedItem.title || itemUrl || 'Untitled',
         error: publicError,
@@ -576,6 +579,46 @@ class FeedService {
       feedName: feed.name,
       sourceUrl: feed.source_url,
     });
+  }
+
+  async backfillFeedEntries({ feedName, limit }) {
+    const feed = this.db.getFeedByName(feedName);
+    if (!feed) {
+      throw new Error(`feed '${feedName}' not found`);
+    }
+
+    const entries = this.db.listEmptyEntriesByFeed(feedName, limit);
+    const translateEnabled = Boolean(feed.translate_enabled);
+    const refreshedAt = isoNow();
+    const results = await mapWithConcurrency(
+      entries,
+      this.config.itemRefreshConcurrency || 1,
+      (entry) =>
+        this.processFeedItem({
+          item: {
+            guid: entry.source_guid,
+            link: entry.source_url,
+            title: entry.source_title,
+            creator: entry.source_author || '',
+            pubDate: entry.source_published_at,
+            isoDate: entry.source_published_at,
+            'content:encoded': entry.source_content_html || '',
+          },
+          feedName,
+          sourceUrl: feed.source_url,
+          translateEnabled,
+          refreshedAt,
+          entryId: entry.id,
+        })
+    );
+    const succeeded = results.filter((result) => result.status === 'ok').length;
+
+    return {
+      processed: results.length,
+      succeeded,
+      failed: results.length - succeeded,
+      remaining: this.db.countEmptyEntriesByFeed(feedName),
+    };
   }
 
   async refreshAllFeeds({ parser }) {

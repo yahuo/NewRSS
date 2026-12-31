@@ -57,6 +57,7 @@ function insertEntry(db, {
   translatedContentHtml = null,
   refreshStatus = 'ok',
   refreshError = '',
+  extractedContentHtml = '<p>extracted</p>',
 } = {}) {
   db.upsertEntry({
     feedName,
@@ -66,7 +67,7 @@ function insertEntry(db, {
     sourceAuthor: '',
     sourcePublishedAt: publishedAt,
     sourceContentHtml: '<p>source</p>',
-    extractedContentHtml: '<p>extracted</p>',
+    extractedContentHtml,
     translatedTitle: translatedContentHtml ? `translated ${title}` : null,
     translatedContentHtml,
     articleExcerpt: title,
@@ -572,4 +573,45 @@ test('due translation retries and batched recent errors return only eligible row
     ]
   );
   assert.equal(db.listRecentEntryErrorsByFeed('enabled', 1)[0].source_url, 'https://example.com/future');
+});
+
+test('listEmptyEntriesByFeed and countEmptyEntriesByFeed target entries without extracted content', (t) => {
+  const fixture = createFixture(t);
+  const { db } = fixture;
+  insertFeed(db, 'economist');
+  insertFeed(db, 'other-feed');
+
+  insertEntry(db, { feedName: 'economist', guid: 'filled-1', publishedAt: '2026-12-30T00:00:00.000Z' });
+  insertEntry(db, {
+    feedName: 'economist',
+    guid: 'empty-1',
+    publishedAt: '2026-12-28T00:00:00.000Z',
+    extractedContentHtml: null,
+    refreshStatus: 'error',
+  });
+  insertEntry(db, {
+    feedName: 'economist',
+    guid: 'empty-2',
+    publishedAt: '2026-12-29T00:00:00.000Z',
+    extractedContentHtml: '',
+    refreshStatus: 'error',
+  });
+  insertEntry(db, { feedName: 'economist', guid: 'filled-2', publishedAt: '2026-12-31T00:00:00.000Z' });
+  insertEntry(db, { feedName: 'other-feed', guid: 'empty-3', publishedAt: '2026-12-27T00:00:00.000Z', extractedContentHtml: null });
+
+  assert.equal(db.countEmptyEntriesByFeed('economist'), 2);
+  assert.equal(db.countEmptyEntriesByFeed('other-feed'), 1);
+  assert.equal(db.countEmptyEntriesByFeed('missing-feed'), 0);
+
+  const emptyGuids = db.listEmptyEntriesByFeed('economist').map((entry) => entry.source_guid);
+  assert.deepEqual(emptyGuids, ['empty-2', 'empty-1']);
+
+  assert.deepEqual(
+    db.listEmptyEntriesByFeed('economist', 1).map((entry) => entry.source_guid),
+    ['empty-2']
+  );
+  assert.deepEqual(
+    db.listEmptyEntriesByFeed('economist', 0).map((entry) => entry.source_guid),
+    ['empty-2', 'empty-1']
+  );
 });

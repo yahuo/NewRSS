@@ -830,3 +830,151 @@ test('previously 403-failed Slashdot entries recover from RSS content, translate
   assert.doesNotMatch(xml, /twitter_icon_large\.png/);
   assert.doesNotMatch(xml, /Read more of this story/i);
 });
+
+test('backfillFeedEntries refetches empty entries in place and leaves filled entries alone', async (t) => {
+  const { db, directory, service } = createService();
+  const originalFetch = global.fetch;
+  const fetchedUrls = [];
+
+  t.after(() => {
+    global.fetch = originalFetch;
+    db.db.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  service.saveFeed({
+    name: 'Economist',
+    sourceUrl: 'https://www.economist.com/latest/rss.xml',
+    folder: '',
+    title: 'Economist',
+    translateEnabled: false,
+  });
+
+  const refreshedAt = '2026-12-31T00:00:00.000Z';
+  const emptyGuid = stableGuid({ guid: 'empty-entry' });
+  db.upsertEntry({
+    feedName: 'Economist',
+    sourceGuid: emptyGuid,
+    sourceUrl: 'https://example.com/empty-entry',
+    sourceTitle: 'Empty entry',
+    sourceAuthor: '',
+    sourcePublishedAt: '2026-12-28T00:00:00.000Z',
+    sourceContentHtml: '',
+    extractedContentHtml: null,
+    translatedTitle: null,
+    translatedContentHtml: null,
+    articleExcerpt: '',
+    translationProvider: 'source-feed',
+    refreshStatus: 'error',
+    refreshError: 'outbound request failed with status 403',
+    refreshedAt,
+    createdAt: refreshedAt,
+    updatedAt: refreshedAt,
+  });
+  db.upsertEntry({
+    feedName: 'Economist',
+    sourceGuid: stableGuid({ guid: 'filled-entry' }),
+    sourceUrl: 'https://example.com/filled-entry',
+    sourceTitle: 'Filled entry',
+    sourceAuthor: '',
+    sourcePublishedAt: '2026-12-29T00:00:00.000Z',
+    sourceContentHtml: '<p>source</p>',
+    extractedContentHtml: '<p>Existing full text</p>',
+    translatedTitle: null,
+    translatedContentHtml: null,
+    articleExcerpt: 'Filled entry',
+    translationProvider: 'source-feed',
+    refreshStatus: 'ok',
+    refreshError: '',
+    refreshedAt,
+    createdAt: refreshedAt,
+    updatedAt: refreshedAt,
+  });
+
+  global.fetch = async (url) => {
+    fetchedUrls.push(String(url));
+    return new Response(`
+      <!doctype html>
+      <html>
+        <head><title>Empty entry</title></head>
+        <body>
+          <article>
+            <h1>Empty entry</h1>
+            <p>${'Backfilled article paragraph. '.repeat(40)}</p>
+          </article>
+        </body>
+      </html>
+    `, { status: 200 });
+  };
+
+  const result = await service.backfillFeedEntries({ feedName: 'Economist' });
+
+  assert.equal(result.processed, 1);
+  assert.equal(result.succeeded, 1);
+  assert.equal(result.failed, 0);
+  assert.equal(result.remaining, 0);
+  assert.deepEqual(fetchedUrls, ['https://example.com/empty-entry']);
+
+  const entries = db.listEntriesByFeed('Economist', 10);
+  assert.equal(entries.length, 2);
+  const backfilled = entries.find((entry) => entry.source_url === 'https://example.com/empty-entry');
+  assert.ok(backfilled.extracted_content_html.includes('Backfilled article paragraph'));
+  assert.equal(backfilled.refresh_status, 'ok');
+  assert.equal(backfilled.refresh_error, null);
+  assert.equal(backfilled.source_guid, emptyGuid);
+});
+
+test('backfillFeedEntries honours the limit, counts failures, and rejects unknown feeds', async (t) => {
+  const { db, directory, service } = createService();
+  const originalFetch = global.fetch;
+
+  t.after(() => {
+    global.fetch = originalFetch;
+    db.db.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  service.saveFeed({
+    name: 'Economist',
+    sourceUrl: 'https://www.economist.com/latest/rss.xml',
+    folder: '',
+    title: 'Economist',
+    translateEnabled: false,
+  });
+
+  const refreshedAt = '2026-12-31T00:00:00.000Z';
+  for (const [guid, url] of [
+    ['empty-a', 'https://example.com/empty-a'],
+    ['empty-b', 'https://example.com/empty-b'],
+  ]) {
+    db.upsertEntry({
+      feedName: 'Economist',
+      sourceGuid: stableGuid({ guid }),
+      sourceUrl: url,
+      sourceTitle: guid,
+      sourceAuthor: '',
+      sourcePublishedAt: '2026-12-28T00:00:00.000Z',
+      sourceContentHtml: '',
+      extractedContentHtml: null,
+      translatedTitle: null,
+      translatedContentHtml: null,
+      articleExcerpt: '',
+      translationProvider: 'source-feed',
+      refreshStatus: 'error',
+      refreshError: 'outbound request failed with status 403',
+      refreshedAt,
+      createdAt: refreshedAt,
+      updatedAt: refreshedAt,
+    });
+  }
+
+  global.fetch = async () => new Response('nope', { status: 403 });
+
+  const result = await service.backfillFeedEntries({ feedName: 'Economist', limit: 1 });
+  assert.equal(result.processed, 1);
+  assert.equal(result.succeeded, 0);
+  assert.equal(result.failed, 1);
+  assert.equal(result.remaining, 2);
+
+  await assert.rejects(service.backfillFeedEntries({ feedName: 'missing-feed' }), /not found/);
+});

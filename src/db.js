@@ -314,6 +314,23 @@ class Database {
       WHERE feed_name = ? AND id = ?
     `);
 
+    this.listEmptyEntriesByFeedStmt = this.db.prepare(`
+      SELECT id, source_guid, source_url, source_title, source_author,
+             source_published_at, source_content_html
+      FROM entries
+      WHERE feed_name = ?
+        AND (extracted_content_html IS NULL OR trim(extracted_content_html) = '')
+      ORDER BY source_published_at DESC, id DESC
+      LIMIT ?
+    `);
+
+    this.countEmptyEntriesByFeedStmt = this.db.prepare(`
+      SELECT count(*) AS count
+      FROM entries
+      WHERE feed_name = ?
+        AND (extracted_content_html IS NULL OR trim(extracted_content_html) = '')
+    `);
+
     this.listRecentEntryErrorsByFeedStmt = this.db.prepare(`
       SELECT id, source_title, source_url,
              COALESCE(translation_last_error, refresh_error) AS refresh_error,
@@ -1057,6 +1074,14 @@ class Database {
 
   getEntryByFeedAndGuid(feedName, sourceGuid) {
     return this.getEntryByFeedAndGuidStmt.get(feedName, sourceGuid);
+  }
+
+  listEmptyEntriesByFeed(feedName, limit = 100) {
+    return this.listEmptyEntriesByFeedStmt.all(feedName, normalizeLimit(limit, 100, 2000));
+  }
+
+  countEmptyEntriesByFeed(feedName) {
+    return this.countEmptyEntriesByFeedStmt.get(feedName).count;
   }
 
   deleteEntryByFeedAndId(feedName, entryId) {

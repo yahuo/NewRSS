@@ -429,6 +429,26 @@ app.post('/api/feeds/:name/refresh', async (request, response) => {
   }
 });
 
+app.post('/api/feeds/:name/backfill', async (request, response) => {
+  try {
+    const bodyLimit = Number(request.body?.limit);
+    const result = await feedService.backfillFeedEntries({
+      feedName: request.params.name,
+      limit: Number.isFinite(bodyLimit) && bodyLimit > 0 ? bodyLimit : undefined,
+    });
+
+    response.json({
+      ok: true,
+      result,
+    });
+  } catch (error) {
+    response.status(httpStatusForError(error)).json({
+      ok: false,
+      error: publicApiError(error),
+    });
+  }
+});
+
 app.get('/admin', (request, response) => {
   const feeds = listAdminFeeds(request);
   const subscriptions = db.listSubscriptions();
