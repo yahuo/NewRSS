@@ -1,4 +1,8 @@
+const { fetchViaNodeHttp } = require('./node-http-fetch');
+
 const ECONOMIST_MIRROR_PREFIX = 'https://freedium-mirror.cfd/';
+const FT_CONTENT_API_PREFIX = 'https://app-api.ft.com/__content/v6/article/';
+const FT_ARTICLE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NYTIMES_USER_AGENT = 'Mozilla/5.0 (compatible; Google-InspectionTool/1.0)';
 const HYPEBEAST_RSS_FOOTER_PATTERN = /\bread more at hypebeast\s*$/i;
 const SLASHDOT_RSS_FOOTER_PATTERN = /^read more of this story at slashdot\.?$/i;
@@ -69,6 +73,76 @@ const removeNewYorkTimesAds = (document) => {
 };
 
 const buildEconomistMirrorUrl = (url) => `${ECONOMIST_MIRROR_PREFIX}${new URL(url).toString()}`;
+
+const resolveFtContentApiUrl = (url) => {
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    return url;
+  }
+
+  const articleId = parsedUrl.pathname.match(/^\/content\/([^/]+)\/?$/)?.[1];
+  if (!articleId || !FT_ARTICLE_ID_PATTERN.test(articleId)) {
+    return url;
+  }
+
+  return `${FT_CONTENT_API_PREFIX}${articleId}?useVanities=false`;
+};
+
+const escapeFtHtmlText = (value) =>
+  String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+const escapeFtHtmlAttribute = (value) => escapeFtHtmlText(value).replace(/"/g, '&quot;');
+
+const renderFtBodyNode = (node) => {
+  const childrenHtml = (node.children || []).map(renderFtBodyNode).join('');
+
+  switch (node.type) {
+    case 'text':
+      return escapeFtHtmlText(node.value || '');
+    case 'link':
+      return `<a href="${escapeFtHtmlAttribute(node.url || '')}">${childrenHtml}</a>`;
+    case 'emphasis':
+      return `<em>${childrenHtml}</em>`;
+    case 'paragraph':
+      return `<p>${childrenHtml}</p>`;
+    default:
+      return childrenHtml;
+  }
+};
+
+const transformFtArticleResponse = (text) => {
+  let payload;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    throw new Error('ft content api returned a non-JSON response');
+  }
+
+  const content = payload?.data?.content;
+  const tree = content?.body?.structured?.tree;
+  if (!tree) {
+    throw new Error('ft content api response has no article body');
+  }
+
+  const escapedTitle = escapeFtHtmlText(content.title || '');
+  const mainImage = content.mainImage?.url
+    ? `<img src="${escapeFtHtmlAttribute(content.mainImage.url)}" alt="${escapeFtHtmlAttribute(content.mainImage.altText || content.mainImage.caption || '')}">`
+    : '';
+
+  return `<!doctype html>
+<html>
+  <head><title>${escapedTitle}</title></head>
+  <body>
+    <article>
+      <h1>${escapedTitle}</h1>
+      ${mainImage}
+      ${renderFtBodyNode(tree)}
+    </article>
+  </body>
+</html>`;
+};
 
 const validateEconomistMirrorDocument = (document) => {
   const errorCard = document.querySelector('.error-card');
@@ -167,6 +241,14 @@ const ARTICLE_STRATEGIES = [
     prepareDocument: validateEconomistMirrorDocument,
   },
   {
+    name: 'ft',
+    domain: 'ft.com',
+    preferPage: true,
+    resolveFetchUrl: resolveFtContentApiUrl,
+    fetchImpl: fetchViaNodeHttp,
+    transformResponse: transformFtArticleResponse,
+  },
+  {
     name: 'new-yorker',
     domain: 'newyorker.com',
     preferPage: true,
@@ -212,6 +294,7 @@ const getArticleStrategy = (url) => {
 
 module.exports = {
   ECONOMIST_MIRROR_PREFIX,
+  FT_CONTENT_API_PREFIX,
   NYTIMES_USER_AGENT,
   getArticleStrategy,
   isNewYorkTimesLiveUrl,

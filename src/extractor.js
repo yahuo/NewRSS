@@ -292,6 +292,7 @@ const fetchHtml = async (url, options, strategy) => {
 
   return fetchText(url, {
     headers,
+    fetchImpl: options.fetchImpl || strategy?.fetchImpl,
     timeoutMs: options.timeoutMs,
     maxBytes: options.maxBytes,
     maxRedirects: options.maxRedirects,
@@ -303,7 +304,10 @@ const fetchHtml = async (url, options, strategy) => {
 
 const extractFromPage = async (url, options, strategy) => {
   const fetchUrl = strategy?.resolveFetchUrl ? strategy.resolveFetchUrl(url) : url;
-  const html = await fetchHtml(fetchUrl, options, strategy);
+  let html = await fetchHtml(fetchUrl, options, strategy);
+  if (strategy?.transformResponse) {
+    html = strategy.transformResponse(html);
+  }
   const virtualConsole = new VirtualConsole();
   const dom = new JSDOM(sanitizeHtmlForReadability(html), {
     url,

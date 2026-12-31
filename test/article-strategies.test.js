@@ -4,11 +4,15 @@ const { JSDOM } = require('jsdom');
 
 const {
   ECONOMIST_MIRROR_PREFIX,
+  FT_CONTENT_API_PREFIX,
   NYTIMES_USER_AGENT,
   getArticleStrategy,
 } = require('../src/article-strategies');
+const { fetchViaNodeHttp } = require('../src/node-http-fetch');
 const { resolveArticleContent } = require('../src/extractor');
 const TEST_ALLOWED_HOSTS = [
+  'www.ft.com',
+  'app-api.ft.com',
   'www.newyorker.com',
   'foreignpolicy.com',
   'www.economist.com',
@@ -21,8 +25,10 @@ const TEST_ALLOWED_HOSTS = [
   'example.com',
 ];
 
-test('article strategies only match the six supported domains', () => {
+test('article strategies only match the seven supported domains', () => {
   assert.equal(getArticleStrategy('https://www.economist.com/test').name, 'economist');
+  assert.equal(getArticleStrategy('https://www.ft.com/content/test').name, 'ft');
+  assert.equal(getArticleStrategy('https://app.ft.com/stream/home').name, 'ft');
   assert.equal(getArticleStrategy('https://www.newyorker.com/test').name, 'new-yorker');
   assert.equal(getArticleStrategy('https://foreignpolicy.com/test').name, 'foreign-policy');
   assert.equal(getArticleStrategy('https://www.nytimes.com/test').name, 'new-york-times');
@@ -33,7 +39,120 @@ test('article strategies only match the six supported domains', () => {
   }
   assert.equal(getArticleStrategy('https://notslashdot.org/story/test'), null);
   assert.equal(getArticleStrategy('https://not-economist.com/test'), null);
+  assert.equal(getArticleStrategy('https://not-ft.com/content/test'), null);
   assert.equal(getArticleStrategy('https://example.com/test'), null);
+});
+
+test('FT strategy rewrites content URLs to the app content API transport', () => {
+  const strategy = getArticleStrategy('https://www.ft.com/content/8926a9f4-670c-436a-afd2-c8eab8d94893');
+
+  assert.equal(strategy.fetchImpl, fetchViaNodeHttp);
+  assert.equal(
+    strategy.resolveFetchUrl('https://www.ft.com/content/8926a9f4-670c-436a-afd2-c8eab8d94893?syn-25a6b1a6=1'),
+    `${FT_CONTENT_API_PREFIX}8926a9f4-670c-436a-afd2-c8eab8d94893?useVanities=false`
+  );
+  assert.equal(
+    strategy.resolveFetchUrl('https://app.ft.com/content/8926a9f4-670c-436a-afd2-c8eab8d94893'),
+    `${FT_CONTENT_API_PREFIX}8926a9f4-670c-436a-afd2-c8eab8d94893?useVanities=false`
+  );
+  assert.equal(strategy.resolveFetchUrl('https://www.ft.com/markets/oil'), 'https://www.ft.com/markets/oil');
+});
+
+test('FT strategy renders the content API body tree as article HTML', () => {
+  const strategy = getArticleStrategy('https://www.ft.com/content/test');
+  const html = strategy.transformResponse(
+    JSON.stringify({
+      data: {
+        content: {
+          title: 'Oil & Treasury <yields>',
+          mainImage: { url: 'https://images.ft.com/x.jpg', altText: 'Alt text' },
+          body: {
+            structured: {
+              tree: {
+                type: 'body',
+                children: [
+                  { type: 'paragraph', children: [{ type: 'text', value: 'First paragraph & more.' }] },
+                  {
+                    type: 'paragraph',
+                    children: [
+                      { type: 'text', value: 'See ' },
+                      { type: 'link', url: 'https://www.ft.com/iran', children: [{ type: 'text', value: 'Iran' }] },
+                      { type: 'text', value: '.' },
+                    ],
+                  },
+                  {
+                    type: 'paragraph',
+                    children: [{ type: 'emphasis', children: [{ type: 'text', value: 'Additional reporting.' }] }],
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    })
+  );
+
+  assert.match(html, /<title>Oil &amp; Treasury &lt;yields&gt;<\/title>/);
+  assert.match(html, /<img src="https:\/\/images\.ft\.com\/x\.jpg" alt="Alt text">/);
+  assert.match(html, /<p>First paragraph &amp; more\.<\/p>/);
+  assert.match(html, /See <a href="https:\/\/www\.ft\.com\/iran">Iran<\/a>\./);
+  assert.match(html, /<em>Additional reporting\.<\/em>/);
+
+  assert.throws(() => strategy.transformResponse('not json'), /non-JSON response/);
+  assert.throws(
+    () => strategy.transformResponse(JSON.stringify({ data: { content: {} } })),
+    /no article body/
+  );
+});
+
+test('FT strategy bypasses the RSS summary and extracts the full body from the content API', async () => {
+  let requestedUrl;
+  const fetchImpl = async (url) => {
+    requestedUrl = String(url);
+    return new Response(
+      JSON.stringify({
+        data: {
+          content: {
+            title: 'Oil and Treasury yields jump',
+            body: {
+              structured: {
+                tree: {
+                  type: 'body',
+                  children: [
+                    { type: 'paragraph', children: [{ type: 'text', value: 'First full body paragraph. '.repeat(20) }] },
+                    { type: 'paragraph', children: [{ type: 'text', value: 'Second full body paragraph. '.repeat(20) }] },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      }),
+      { status: 200 }
+    );
+  };
+
+  const result = await resolveArticleContent(
+    {
+      link: 'https://www.ft.com/content/8926a9f4-670c-436a-afd2-c8eab8d94893?syn-25a6b1a6=1',
+      content: '<p>Short RSS summary.</p>',
+    },
+    {
+      timeoutMs: 5_000,
+      userAgent: 'NewRSS default user agent',
+      fetchImpl,
+      allowedHosts: TEST_ALLOWED_HOSTS,
+    }
+  );
+
+  assert.equal(result.source, 'readability');
+  assert.equal(
+    requestedUrl,
+    `${FT_CONTENT_API_PREFIX}8926a9f4-670c-436a-afd2-c8eab8d94893?useVanities=false`
+  );
+  assert.match(result.html, /First full body paragraph/);
+  assert.match(result.html, /Second full body paragraph/);
 });
 
 test('New Yorker strategy merges split article body containers', () => {
