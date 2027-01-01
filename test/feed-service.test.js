@@ -1052,3 +1052,66 @@ test('backfillFeedEntries honours the limit, counts failures, and rejects unknow
 
   await assert.rejects(service.backfillFeedEntries({ feedName: 'missing-feed' }), /not found/);
 });
+
+test('backfillFeedEntries shares the refresh lock', async (t) => {
+  const { db, directory, service } = createService();
+  const originalFetch = global.fetch;
+
+  t.after(() => {
+    global.fetch = originalFetch;
+    db.db.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  service.saveFeed({
+    name: 'Economist',
+    sourceUrl: 'https://www.economist.com/latest/rss.xml',
+    folder: '',
+    title: 'Economist',
+    translateEnabled: false,
+  });
+
+  db.upsertEntry({
+    feedName: 'Economist',
+    sourceGuid: stableGuid({ guid: 'empty-entry' }),
+    sourceUrl: 'https://example.com/empty-entry',
+    sourceTitle: 'Empty entry',
+    sourceAuthor: '',
+    sourcePublishedAt: '2026-12-28T00:00:00.000Z',
+    sourceContentHtml: '',
+    extractedContentHtml: null,
+    translatedTitle: null,
+    translatedContentHtml: null,
+    articleExcerpt: '',
+    translationProvider: 'source-feed',
+    refreshStatus: 'error',
+    refreshError: 'outbound request failed with status 403',
+    refreshedAt: '2026-12-31T00:00:00.000Z',
+    createdAt: '2026-12-31T00:00:00.000Z',
+    updatedAt: '2026-12-31T00:00:00.000Z',
+  });
+
+  // A running refresh holds the lock, so backfill is rejected instead of racing it.
+  service.activeRefresh = { label: 'all-feeds', startedAt: '2026-12-31T00:00:00.000Z' };
+  await assert.rejects(
+    service.backfillFeedEntries({ feedName: 'Economist' }),
+    (error) => {
+      assert.equal(error.code, 'REFRESH_IN_PROGRESS');
+      assert.match(error.message, /refresh already running: all-feeds/);
+      return true;
+    }
+  );
+
+  // With the lock free, backfill acquires it under its own label and releases it.
+  service.activeRefresh = null;
+  let labelDuringFetch = null;
+  global.fetch = async () => {
+    labelDuringFetch = service.activeRefresh?.label ?? null;
+    return new Response('nope', { status: 403 });
+  };
+
+  const result = await service.backfillFeedEntries({ feedName: 'Economist' });
+  assert.equal(result.processed, 1);
+  assert.equal(labelDuringFetch, 'backfill:Economist');
+  assert.equal(service.activeRefresh, null);
+});

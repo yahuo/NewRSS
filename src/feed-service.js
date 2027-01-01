@@ -582,6 +582,12 @@ class FeedService {
   }
 
   async backfillFeedEntries({ feedName, limit }) {
+    return this.withRefreshLock(`backfill:${feedName}`, false, () =>
+      this.backfillFeedEntriesUnlocked({ feedName, limit })
+    );
+  }
+
+  async backfillFeedEntriesUnlocked({ feedName, limit }) {
     const feed = this.db.getFeedByName(feedName);
     if (!feed) {
       throw new Error(`feed '${feedName}' not found`);

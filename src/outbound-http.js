@@ -108,11 +108,15 @@ async function fetchText(rawUrl, options = {}) {
         redirect: 'manual',
         signal: controller.signal,
       };
-      const proxiedInit = options.dispatcher
+      const proxiedInitBase = options.dispatcher
         ? { ...requestInit, dispatcher: options.dispatcher }
         : ownedDispatcher
           ? { ...requestInit, dispatcher: ownedDispatcher }
           : withProxy(proxyUrl, requestInit);
+      // node:http-based transports (fetchViaNodeHttp) build their own proxy
+      // tunnel and need the raw proxy URL; undici-based transports keep using
+      // the dispatcher assembled above.
+      const proxiedInit = proxyUrl ? { ...proxiedInitBase, proxyUrl } : proxiedInitBase;
       const response = await awaitWithAbort(fetchImplementation(validatedUrl, proxiedInit), controller.signal);
 
       if (REDIRECT_STATUSES.has(response.status)) {
