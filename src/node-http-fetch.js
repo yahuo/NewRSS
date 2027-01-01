@@ -307,7 +307,6 @@ const openProxySocket = (proxyUrl, url, signal) =>
     connectRequest.once('error', fail);
     connectRequest.once('connect', (connectResponse, socket, head) => {
       connectRequest.off('error', fail);
-      connectRequest.destroy();
       if (settled) {
         socket.destroy();
         return;
