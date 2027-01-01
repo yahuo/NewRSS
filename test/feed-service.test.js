@@ -924,6 +924,80 @@ test('backfillFeedEntries refetches empty entries in place and leaves filled ent
   assert.equal(backfilled.source_guid, emptyGuid);
 });
 
+test('backfillFeedEntries refetches filled-but-errored entries in place', async (t) => {
+  const { db, directory, service } = createService();
+  const originalFetch = global.fetch;
+  const fetchedUrls = [];
+
+  t.after(() => {
+    global.fetch = originalFetch;
+    db.db.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  service.saveFeed({
+    name: 'Economist',
+    sourceUrl: 'https://www.economist.com/latest/rss.xml',
+    folder: '',
+    title: 'Economist',
+    translateEnabled: false,
+  });
+
+  const refreshedAt = '2026-12-31T00:00:00.000Z';
+  const erroredGuid = stableGuid({ guid: 'errored-entry' });
+  db.upsertEntry({
+    feedName: 'Economist',
+    sourceGuid: erroredGuid,
+    sourceUrl: 'https://example.com/errored-entry',
+    sourceTitle: 'Errored entry',
+    sourceAuthor: '',
+    sourcePublishedAt: '2026-12-28T00:00:00.000Z',
+    sourceContentHtml: '<p>source</p>',
+    extractedContentHtml: '<p>Stale full text</p>',
+    translatedTitle: null,
+    translatedContentHtml: null,
+    articleExcerpt: 'Errored entry',
+    translationProvider: 'source-feed',
+    refreshStatus: 'error',
+    refreshError: 'Codex circuit is open until 2026-08-15T07:56:47.784Z',
+    refreshedAt,
+    createdAt: refreshedAt,
+    updatedAt: refreshedAt,
+  });
+
+  global.fetch = async (url) => {
+    fetchedUrls.push(String(url));
+    return new Response(`
+      <!doctype html>
+      <html>
+        <head><title>Errored entry</title></head>
+        <body>
+          <article>
+            <h1>Errored entry</h1>
+            <p>${'Refetched full text paragraph. '.repeat(40)}</p>
+          </article>
+        </body>
+      </html>
+    `, { status: 200 });
+  };
+
+  const result = await service.backfillFeedEntries({ feedName: 'Economist' });
+
+  assert.equal(result.processed, 1);
+  assert.equal(result.succeeded, 1);
+  assert.equal(result.failed, 0);
+  assert.equal(result.remaining, 0);
+  assert.deepEqual(fetchedUrls, ['https://example.com/errored-entry']);
+
+  const entries = db.listEntriesByFeed('Economist', 10);
+  assert.equal(entries.length, 1);
+  const refetched = entries.find((entry) => entry.source_url === 'https://example.com/errored-entry');
+  assert.ok(refetched.extracted_content_html.includes('Refetched full text paragraph'));
+  assert.equal(refetched.refresh_status, 'ok');
+  assert.equal(refetched.refresh_error, null);
+  assert.equal(refetched.source_guid, erroredGuid);
+});
+
 test('backfillFeedEntries honours the limit, counts failures, and rejects unknown feeds', async (t) => {
   const { db, directory, service } = createService();
   const originalFetch = global.fetch;

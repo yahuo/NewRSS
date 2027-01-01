@@ -587,7 +587,7 @@ class FeedService {
       throw new Error(`feed '${feedName}' not found`);
     }
 
-    const entries = this.db.listEmptyEntriesByFeed(feedName, limit);
+    const entries = this.db.listBackfillEntriesByFeed(feedName, limit);
     const translateEnabled = Boolean(feed.translate_enabled);
     const refreshedAt = isoNow();
     const results = await mapWithConcurrency(
@@ -617,7 +617,7 @@ class FeedService {
       processed: results.length,
       succeeded,
       failed: results.length - succeeded,
-      remaining: this.db.countEmptyEntriesByFeed(feedName),
+      remaining: this.db.countBackfillEntriesByFeed(feedName),
     };
   }
 

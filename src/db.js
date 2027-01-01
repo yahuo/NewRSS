@@ -314,21 +314,21 @@ class Database {
       WHERE feed_name = ? AND id = ?
     `);
 
-    this.listEmptyEntriesByFeedStmt = this.db.prepare(`
+    this.listBackfillEntriesByFeedStmt = this.db.prepare(`
       SELECT id, source_guid, source_url, source_title, source_author,
              source_published_at, source_content_html
       FROM entries
       WHERE feed_name = ?
-        AND (extracted_content_html IS NULL OR trim(extracted_content_html) = '')
+        AND (extracted_content_html IS NULL OR trim(extracted_content_html) = '' OR refresh_status = 'error')
       ORDER BY source_published_at DESC, id DESC
       LIMIT ?
     `);
 
-    this.countEmptyEntriesByFeedStmt = this.db.prepare(`
+    this.countBackfillEntriesByFeedStmt = this.db.prepare(`
       SELECT count(*) AS count
       FROM entries
       WHERE feed_name = ?
-        AND (extracted_content_html IS NULL OR trim(extracted_content_html) = '')
+        AND (extracted_content_html IS NULL OR trim(extracted_content_html) = '' OR refresh_status = 'error')
     `);
 
     this.listRecentEntryErrorsByFeedStmt = this.db.prepare(`
@@ -1076,12 +1076,14 @@ class Database {
     return this.getEntryByFeedAndGuidStmt.get(feedName, sourceGuid);
   }
 
-  listEmptyEntriesByFeed(feedName, limit = 100) {
-    return this.listEmptyEntriesByFeedStmt.all(feedName, normalizeLimit(limit, 100, 2000));
+  // Entries the periodic refresh never revisits: missing full text, or stuck
+  // in an error state outside the RSS window.
+  listBackfillEntriesByFeed(feedName, limit = 100) {
+    return this.listBackfillEntriesByFeedStmt.all(feedName, normalizeLimit(limit, 100, 2000));
   }
 
-  countEmptyEntriesByFeed(feedName) {
-    return this.countEmptyEntriesByFeedStmt.get(feedName).count;
+  countBackfillEntriesByFeed(feedName) {
+    return this.countBackfillEntriesByFeedStmt.get(feedName).count;
   }
 
   deleteEntryByFeedAndId(feedName, entryId) {
