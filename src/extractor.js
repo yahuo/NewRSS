@@ -7,6 +7,9 @@ const { fetchText } = require('./outbound-http');
 const { stripHtml } = require('./utils');
 
 const MIN_CONTENT_TEXT_LENGTH = 280;
+// Extractions this short are degraded shells (e.g. a mirror that returns only
+// its footer, ~10 chars); real article bodies are much longer.
+const MIN_PAGE_CONTENT_TEXT_LENGTH = 20;
 const ARTICLE_ACCEPT_HEADER =
   'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7';
 const ARTICLE_ACCEPT_LANGUAGE_HEADER = 'en-US,en;q=0.9';
@@ -330,9 +333,14 @@ const extractFromPage = async (url, options, strategy) => {
     throw new Error('readability extracted a failure shell instead of article content');
   }
 
+  const textLength = stripHtml(cleanedHtml).length;
+  if (textLength < MIN_PAGE_CONTENT_TEXT_LENGTH) {
+    throw new Error('readability extracted too little article content');
+  }
+
   return {
     html: cleanedHtml,
-    textLength: stripHtml(cleanedHtml).length,
+    textLength,
     title: article.title || '',
     excerpt: article.excerpt || '',
     byline: article.byline || '',

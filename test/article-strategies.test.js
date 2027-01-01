@@ -360,6 +360,39 @@ test('Economist strategy rejects a 200 Freedium error page instead of saving fal
   }
 });
 
+test('Economist strategy rejects a Freedium footer-only page instead of saving the shell', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async () => new Response(`
+    <!doctype html>
+    <html>
+      <head><title>Freedium</title></head>
+      <body>
+        <div class="page"><div>
+          <div><p><a href="https://www.economist.com/" rel="noopener noreferrer"><span><span>·</span> Freedium</span></a></p></div>
+        </div></div>
+      </body>
+    </html>
+  `, { status: 200 });
+
+  try {
+    await assert.rejects(
+      () => resolveArticleContent(
+        {
+          link: 'https://www.economist.com/united-states/2026/11/18/test',
+        },
+        {
+          timeoutMs: 5_000,
+          userAgent: 'NewRSS default user agent',
+          allowedHosts: TEST_ALLOWED_HOSTS,
+        }
+      ),
+      /readability extracted too little article content/
+    );
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
 test('New York Times strategy fetches the page with its request user agent and removes ads', async () => {
   const originalFetch = global.fetch;
   let requestHeaders;
