@@ -155,6 +155,237 @@ test('FT strategy bypasses the RSS summary and extracts the full body from the c
   assert.match(result.html, /Second full body paragraph/);
 });
 
+test('FT strategy preserves structured headings, formatting, breaks, images, and cards through Readability and sanitizeHtml', async () => {
+  const fetchImpl = async () =>
+    new Response(
+      JSON.stringify({
+        data: {
+          content: {
+            title: 'Harbour Bistro Review',
+            mainImage: {
+              id: 'img-lead',
+              url: 'https://images.ft.com/lead.jpg',
+              altText: 'Harbour dining room',
+            },
+            body: {
+              structured: {
+                references: [
+                  {
+                    type: 'image-set',
+                    picture: {
+                      alt: 'Roasted cod & herbs',
+                      caption: 'Roasted cod on ceramic plate',
+                      credit: '© Fiction Studio',
+                      fallbackImage: {
+                        id: 'img-single',
+                        url: 'https://images.ft.com/single.jpg',
+                      },
+                    },
+                  },
+                  {
+                    type: 'image-set',
+                    picture: {
+                      alt: 'Pair left dish',
+                      caption: 'Left tasting dish',
+                      credit: null,
+                      fallbackImage: {
+                        id: 'img-pair-1',
+                        url: 'https://images.ft.com/pair-1.jpg',
+                      },
+                    },
+                  },
+                  {
+                    type: 'image-set',
+                    picture: {
+                      alt: 'Pair right dish',
+                      caption: '',
+                      credit: '© Pair Photographer',
+                      fallbackImage: {
+                        id: 'img-pair-2',
+                        url: 'https://images.ft.com/pair-2.jpg',
+                      },
+                    },
+                  },
+                  {
+                    type: 'image-set',
+                    picture: {
+                      alt: 'Duplicate lead image',
+                      caption: 'Should not duplicate lead',
+                      fallbackImage: {
+                        id: 'img-lead',
+                        url: 'https://images.ft.com/lead.jpg',
+                      },
+                    },
+                  },
+                  {
+                    type: 'image-set',
+                    picture: {
+                      alt: 'No URL image',
+                      fallbackImage: {},
+                    },
+                  },
+                ],
+                tree: {
+                  type: 'body',
+                  children: [
+                    {
+                      type: 'paragraph',
+                      children: [
+                        {
+                          type: 'text',
+                          value: 'An invented neighbourhood restaurant opens beside the canal with seasonal plates and attentive service. '.repeat(3),
+                        },
+                      ],
+                    },
+                    {
+                      type: 'heading',
+                      level: 'subheading',
+                      children: [{ type: 'text', value: 'First Course & Atmosphere' }],
+                    },
+                    {
+                      type: 'paragraph',
+                      children: [
+                        { type: 'text', value: 'The dining room feels ' },
+                        { type: 'strong', children: [{ type: 'text', value: 'quietly lively' }] },
+                        { type: 'text', value: ' with warm timber tables and crisp linen napkins.' },
+                      ],
+                    },
+                    {
+                      type: 'pullquote',
+                      text: 'Repeated sentence that should not appear twice',
+                      source: 'Chef',
+                    },
+                    {
+                      type: 'image-set',
+                      id: 'set-duplicate-lead',
+                      data: { referenceIndex: 3 },
+                    },
+                    {
+                      type: 'image-set',
+                      id: 'set-single',
+                      data: { referenceIndex: 0 },
+                    },
+                    {
+                      type: 'image-set',
+                      id: 'set-missing-ref',
+                      data: { referenceIndex: 99 },
+                    },
+                    {
+                      type: 'image-set',
+                      id: 'set-missing-url',
+                      data: { referenceIndex: 4 },
+                    },
+                    {
+                      type: 'thematic-break',
+                    },
+                    {
+                      type: 'paragraph',
+                      children: [
+                        {
+                          type: 'text',
+                          value: 'Midway through dinner the kitchen sends out two plates side by side so diners can compare textures and acidity across courses. '.repeat(2),
+                        },
+                      ],
+                    },
+                    {
+                      type: 'image-pair',
+                      children: [
+                        { type: 'image-set', id: 'set-pair-1', data: { referenceIndex: 1 } },
+                        { type: 'image-set', id: 'set-pair-2', data: { referenceIndex: 2 } },
+                      ],
+                    },
+                    {
+                      type: 'recommended',
+                      id: 'rec-1',
+                    },
+                    {
+                      type: 'flourish',
+                      id: 'fl-1',
+                    },
+                    {
+                      type: 'info-box',
+                      children: [
+                        {
+                          type: 'card',
+                          title: 'Menu & Prices',
+                          children: [
+                            {
+                              type: 'paragraph',
+                              children: [
+                                { type: 'text', value: 'Herb flatbread £8' },
+                                { type: 'break' },
+                                { type: 'text', value: 'Baked fennel £14' },
+                              ],
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                    {
+                      type: 'paragraph',
+                      children: [
+                        {
+                          type: 'text',
+                          value: 'Dessert finishes on a restrained note with poached pear and almond cream, leaving a clear impression of care. '.repeat(2),
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      }),
+      { status: 200 }
+    );
+
+  const result = await resolveArticleContent(
+    {
+      link: 'https://www.ft.com/content/12345678-1234-1234-1234-1234567890ab',
+      content: '<p><img src="https://images.ft.com/lead.jpg" alt="RSS lead">Short teaser.</p>',
+    },
+    {
+      timeoutMs: 5_000,
+      userAgent: 'NewRSS default user agent',
+      fetchImpl,
+      allowedHosts: TEST_ALLOWED_HOSTS,
+    }
+  );
+
+  const dom = new JSDOM(`<body>${result.html}</body>`);
+  const { document } = dom.window;
+
+  const h2Texts = Array.from(document.querySelectorAll('h2'), (el) => el.textContent.trim());
+  assert.deepEqual(h2Texts, ['First Course & Atmosphere']);
+
+  const h3Texts = Array.from(document.querySelectorAll('h3'), (el) => el.textContent.trim());
+  assert.deepEqual(h3Texts, ['Menu & Prices']);
+
+  assert.equal(document.querySelector('strong')?.textContent, 'quietly lively');
+  assert.equal(document.querySelectorAll('hr').length, 1);
+  assert.match(result.html, /Herb flatbread £8<br>Baked fennel £14/);
+  assert.doesNotMatch(result.html, /Repeated sentence that should not appear twice/);
+
+  const imgSrcs = Array.from(document.querySelectorAll('img'), (el) => el.getAttribute('src'));
+  assert.deepEqual(imgSrcs, [
+    'https://images.ft.com/lead.jpg',
+    'https://images.ft.com/single.jpg',
+    'https://images.ft.com/pair-1.jpg',
+    'https://images.ft.com/pair-2.jpg',
+  ]);
+
+  const singleImg = document.querySelector('img[src="https://images.ft.com/single.jpg"]');
+  assert.equal(singleImg?.getAttribute('alt'), 'Roasted cod & herbs');
+
+  const captions = Array.from(document.querySelectorAll('figcaption'), (el) => el.textContent.trim());
+  assert.deepEqual(captions, [
+    'Roasted cod on ceramic plate © Fiction Studio',
+    'Left tasting dish',
+    '© Pair Photographer',
+  ]);
+});
+
 test('New Yorker strategy merges split article body containers', () => {
   const dom = new JSDOM(`
     <article>

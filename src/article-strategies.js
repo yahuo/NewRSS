@@ -95,8 +95,41 @@ const escapeFtHtmlText = (value) =>
 
 const escapeFtHtmlAttribute = (value) => escapeFtHtmlText(value).replace(/"/g, '&quot;');
 
-const renderFtBodyNode = (node) => {
-  const childrenHtml = (node.children || []).map(renderFtBodyNode).join('');
+const renderFtImageSet = (node, context) => {
+  const referenceIndex = node.data?.referenceIndex;
+  const picture =
+    Number.isInteger(referenceIndex) && referenceIndex >= 0
+      ? context.references?.[referenceIndex]?.picture
+      : null;
+  const url = typeof picture?.fallbackImage?.url === 'string' ? picture.fallbackImage.url.trim() : '';
+  if (!url) {
+    return '';
+  }
+
+  const imageId = typeof picture.fallbackImage.id === 'string' ? picture.fallbackImage.id.trim() : '';
+  if (
+    (context.mainImageUrl && url === context.mainImageUrl) ||
+    (context.mainImageId && imageId && imageId === context.mainImageId)
+  ) {
+    return '';
+  }
+
+  const alt = picture.alt || picture.fallbackImage.altText || '';
+  const captionText = [picture.caption, picture.credit]
+    .map((part) => (typeof part === 'string' ? part.trim() : ''))
+    .filter(Boolean)
+    .join(' ');
+  const figcaption = captionText ? `<figcaption>${escapeFtHtmlText(captionText)}</figcaption>` : '';
+
+  return `<figure><img src="${escapeFtHtmlAttribute(url)}" alt="${escapeFtHtmlAttribute(alt)}">${figcaption}</figure>`;
+};
+
+const renderFtBodyNode = (node, context = {}) => {
+  if (!node || typeof node !== 'object' || node.type === 'pullquote') {
+    return '';
+  }
+
+  const childrenHtml = (node.children || []).map((child) => renderFtBodyNode(child, context)).join('');
 
   switch (node.type) {
     case 'text':
@@ -105,8 +138,25 @@ const renderFtBodyNode = (node) => {
       return `<a href="${escapeFtHtmlAttribute(node.url || '')}">${childrenHtml}</a>`;
     case 'emphasis':
       return `<em>${childrenHtml}</em>`;
+    case 'strong':
+      return `<strong>${childrenHtml}</strong>`;
     case 'paragraph':
       return `<p>${childrenHtml}</p>`;
+    case 'heading':
+      return childrenHtml.trim() ? `<h2>${childrenHtml}</h2>` : '';
+    case 'break':
+      return '<br>';
+    case 'thematic-break':
+      return '<hr>';
+    case 'image-set':
+      return renderFtImageSet(node, context);
+    case 'card': {
+      const title = typeof node.title === 'string' ? node.title.trim() : '';
+      const headingHtml = title ? `<h3>${escapeFtHtmlText(title)}</h3>` : '';
+      return `${headingHtml}${childrenHtml}`;
+    }
+    case 'image-pair':
+    case 'info-box':
     default:
       return childrenHtml;
   }
@@ -121,15 +171,19 @@ const transformFtArticleResponse = (text) => {
   }
 
   const content = payload?.data?.content;
-  const tree = content?.body?.structured?.tree;
+  const structured = content?.body?.structured;
+  const tree = structured?.tree;
   if (!tree) {
     throw new Error('ft content api response has no article body');
   }
 
   const escapedTitle = escapeFtHtmlText(content.title || '');
-  const mainImage = content.mainImage?.url
-    ? `<img src="${escapeFtHtmlAttribute(content.mainImage.url)}" alt="${escapeFtHtmlAttribute(content.mainImage.altText || content.mainImage.caption || '')}">`
+  const mainImageUrl = typeof content.mainImage?.url === 'string' ? content.mainImage.url.trim() : '';
+  const mainImageId = typeof content.mainImage?.id === 'string' ? content.mainImage.id.trim() : '';
+  const mainImage = mainImageUrl
+    ? `<img src="${escapeFtHtmlAttribute(mainImageUrl)}" alt="${escapeFtHtmlAttribute(content.mainImage.altText || content.mainImage.caption || '')}">`
     : '';
+  const references = Array.isArray(structured.references) ? structured.references : [];
 
   return `<!doctype html>
 <html>
@@ -138,7 +192,7 @@ const transformFtArticleResponse = (text) => {
     <article>
       <h1>${escapedTitle}</h1>
       ${mainImage}
-      ${renderFtBodyNode(tree)}
+      ${renderFtBodyNode(tree, { references, mainImageUrl, mainImageId })}
     </article>
   </body>
 </html>`;
