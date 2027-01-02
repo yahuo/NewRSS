@@ -1115,3 +1115,174 @@ test('backfillFeedEntries shares the refresh lock', async (t) => {
   assert.equal(labelDuringFetch, 'backfill:Economist');
   assert.equal(service.activeRefresh, null);
 });
+
+test('backfillFeedEntries rejects managed feeds without modifying translated entries', async (t) => {
+  const { db, directory, service } = createService();
+  const originalFetch = global.fetch;
+  let fetchCount = 0;
+
+  t.after(() => {
+    global.fetch = originalFetch;
+    db.db.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  service.saveFeed({
+    name: 'read-later',
+    sourceUrl: 'newrss://read-later',
+    folder: 'Read Later',
+    title: 'Read Later',
+    translateEnabled: true,
+  });
+
+  const refreshedAt = '2026-12-31T00:00:00.000Z';
+  const guid = stableGuid({ guid: 'saved-translated' });
+  db.upsertEntry({
+    feedName: 'read-later',
+    sourceGuid: guid,
+    sourceUrl: 'https://example.com/saved-translated',
+    sourceTitle: 'Original title',
+    sourceAuthor: 'Author',
+    sourcePublishedAt: '2026-12-30T00:00:00.000Z',
+    sourceContentHtml: '',
+    extractedContentHtml: null,
+    translatedTitle: '已保存译题',
+    translatedContentHtml: '<p>已保存译文</p>',
+    articleExcerpt: '已保存译文',
+    translationProvider: 'readability+openai',
+    refreshStatus: 'error',
+    refreshError: 'previous error',
+    refreshedAt,
+    createdAt: refreshedAt,
+    updatedAt: refreshedAt,
+  });
+  const before = db.getEntryByFeedAndGuid('read-later', guid);
+
+  global.fetch = async () => {
+    fetchCount += 1;
+    throw new Error('unexpected network fetch');
+  };
+
+  await assert.rejects(
+    service.backfillFeedEntries({ feedName: 'read-later' }),
+    /feed 'read-later' is managed locally/
+  );
+  assert.equal(fetchCount, 0);
+  assert.deepEqual(db.getEntryByFeedAndGuid('read-later', guid), before);
+});
+
+test('backfillFeedEntries skips RSS-backed ok entries and selects older error and empty ok entries', async (t) => {
+  const { db, directory, service } = createService();
+  const originalFetch = global.fetch;
+  const fetchedUrls = [];
+
+  t.after(() => {
+    global.fetch = originalFetch;
+    db.db.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  service.saveFeed({
+    name: 'Blog',
+    sourceUrl: 'https://example.com/rss.xml',
+    folder: '',
+    title: 'Blog',
+    translateEnabled: false,
+  });
+
+  const refreshedAt = '2026-12-31T00:00:00.000Z';
+  for (const [guid, publishedAt] of [
+    ['rss-normal-1', '2026-12-31T00:00:00.000Z'],
+    ['rss-normal-2', '2026-12-30T00:00:00.000Z'],
+    ['rss-normal-3', '2026-12-29T00:00:00.000Z'],
+  ]) {
+    db.upsertEntry({
+      feedName: 'Blog',
+      sourceGuid: stableGuid({ guid }),
+      sourceUrl: `https://example.com/${guid}`,
+      sourceTitle: guid,
+      sourceAuthor: '',
+      sourcePublishedAt: publishedAt,
+      sourceContentHtml: `<p>${'Complete RSS content. '.repeat(20)}</p>`,
+      extractedContentHtml: null,
+      translatedTitle: null,
+      translatedContentHtml: null,
+      articleExcerpt: 'Complete RSS content.',
+      translationProvider: 'rss',
+      refreshStatus: 'ok',
+      refreshError: '',
+      refreshedAt,
+      createdAt: refreshedAt,
+      updatedAt: refreshedAt,
+    });
+  }
+
+  const olderErrorGuid = stableGuid({ guid: 'older-error' });
+  db.upsertEntry({
+    feedName: 'Blog',
+    sourceGuid: olderErrorGuid,
+    sourceUrl: 'https://example.com/older-error',
+    sourceTitle: 'Older error',
+    sourceAuthor: '',
+    sourcePublishedAt: '2026-12-20T00:00:00.000Z',
+    sourceContentHtml: '<p>Short summary</p>',
+    extractedContentHtml: null,
+    translatedTitle: null,
+    translatedContentHtml: null,
+    articleExcerpt: 'Short summary',
+    translationProvider: 'source-feed',
+    refreshStatus: 'error',
+    refreshError: 'outbound request failed with status 503',
+    refreshedAt,
+    createdAt: refreshedAt,
+    updatedAt: refreshedAt,
+  });
+
+  global.fetch = async (url) => {
+    fetchedUrls.push(String(url));
+    return new Response(`
+      <!doctype html>
+      <html>
+        <head><title>Backfilled article</title></head>
+        <body>
+          <article>
+            <h1>Backfilled article</h1>
+            <p>${'Recovered full body paragraph. '.repeat(30)}</p>
+          </article>
+        </body>
+      </html>
+    `, { status: 200 });
+  };
+
+  const firstResult = await service.backfillFeedEntries({ feedName: 'Blog', limit: 1 });
+  assert.deepEqual(firstResult, { processed: 1, succeeded: 1, failed: 0, remaining: 0 });
+  assert.deepEqual(fetchedUrls, ['https://example.com/older-error']);
+  assert.equal(db.getEntryByFeedAndGuid('Blog', olderErrorGuid).refresh_status, 'ok');
+
+  // An entry with both content columns empty/whitespace and ok status is still selected.
+  const emptyOkGuid = stableGuid({ guid: 'empty-ok' });
+  db.upsertEntry({
+    feedName: 'Blog',
+    sourceGuid: emptyOkGuid,
+    sourceUrl: 'https://example.com/empty-ok',
+    sourceTitle: 'Empty ok',
+    sourceAuthor: '',
+    sourcePublishedAt: '2026-12-25T00:00:00.000Z',
+    sourceContentHtml: '   \n\t ',
+    extractedContentHtml: null,
+    translatedTitle: null,
+    translatedContentHtml: null,
+    articleExcerpt: '',
+    translationProvider: 'source-feed',
+    refreshStatus: 'ok',
+    refreshError: '',
+    refreshedAt,
+    createdAt: refreshedAt,
+    updatedAt: refreshedAt,
+  });
+
+  const secondResult = await service.backfillFeedEntries({ feedName: 'Blog', limit: 1 });
+  assert.deepEqual(secondResult, { processed: 1, succeeded: 1, failed: 0, remaining: 0 });
+  assert.deepEqual(fetchedUrls, ['https://example.com/older-error', 'https://example.com/empty-ok']);
+  assert.match(db.getEntryByFeedAndGuid('Blog', emptyOkGuid).extracted_content_html, /Recovered full body paragraph/);
+});

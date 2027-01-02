@@ -314,12 +314,22 @@ class Database {
       WHERE feed_name = ? AND id = ?
     `);
 
+    const backfillEntryWhereClause = `
+      feed_name = ?
+      AND (
+        refresh_status = 'error'
+        OR (
+          (extracted_content_html IS NULL OR trim(extracted_content_html, char(9, 10, 11, 12, 13, 32)) = '')
+          AND (source_content_html IS NULL OR trim(source_content_html, char(9, 10, 11, 12, 13, 32)) = '')
+        )
+      )
+    `;
+
     this.listBackfillEntriesByFeedStmt = this.db.prepare(`
       SELECT id, source_guid, source_url, source_title, source_author,
              source_published_at, source_content_html
       FROM entries
-      WHERE feed_name = ?
-        AND (extracted_content_html IS NULL OR trim(extracted_content_html) = '' OR refresh_status = 'error')
+      WHERE ${backfillEntryWhereClause}
       ORDER BY source_published_at DESC, id DESC
       LIMIT ?
     `);
@@ -327,8 +337,7 @@ class Database {
     this.countBackfillEntriesByFeedStmt = this.db.prepare(`
       SELECT count(*) AS count
       FROM entries
-      WHERE feed_name = ?
-        AND (extracted_content_html IS NULL OR trim(extracted_content_html) = '' OR refresh_status = 'error')
+      WHERE ${backfillEntryWhereClause}
     `);
 
     this.listRecentEntryErrorsByFeedStmt = this.db.prepare(`

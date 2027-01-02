@@ -237,3 +237,47 @@ test('backfill route reruns empty entries and reports 404 for unknown feeds', as
     feedService.backfillFeedEntries = originalBackfill;
   }
 });
+
+test('backfill route rejects managed feeds with the same status as refresh and preserves entries', async () => {
+  const now = new Date().toISOString();
+  db.upsertFeed({
+    name: 'read-later',
+    sourceUrl: 'newrss://read-later',
+    folder: 'Read Later',
+    title: 'Read Later',
+    translateEnabled: true,
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.upsertEntry({
+    feedName: 'read-later',
+    sourceGuid: 'rl-1',
+    sourceUrl: 'https://example.com/rl-1',
+    sourceTitle: 'Saved English Title',
+    sourceContentHtml: '',
+    extractedContentHtml: null,
+    translatedTitle: '已保存中文标题',
+    translatedContentHtml: '<p>已保存中文正文</p>',
+    translationProvider: 'readability+openai',
+    refreshStatus: 'ok',
+    refreshedAt: now,
+    createdAt: now,
+    updatedAt: now,
+  });
+  const before = db.getEntryByFeedAndGuid('read-later', 'rl-1');
+
+  const refreshResponse = await fetch(`${baseUrl}/api/feeds/read-later/refresh`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  const backfillResponse = await fetch(`${baseUrl}/api/feeds/read-later/backfill`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+
+  assert.equal(backfillResponse.status, refreshResponse.status);
+  assert.deepEqual(await backfillResponse.json(), await refreshResponse.json());
+  assert.deepEqual(db.getEntryByFeedAndGuid('read-later', 'rl-1'), before);
+});
