@@ -593,6 +593,10 @@ class FeedService {
       throw new Error(`feed '${feedName}' not found`);
     }
 
+    if (isManagedFeedSourceUrl(feed.source_url)) {
+      throw new Error(`feed '${feedName}' is managed locally`);
+    }
+
     const entries = this.db.listBackfillEntriesByFeed(feedName, limit);
     const translateEnabled = Boolean(feed.translate_enabled);
     const refreshedAt = isoNow();

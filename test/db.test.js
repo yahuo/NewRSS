@@ -57,6 +57,7 @@ function insertEntry(db, {
   translatedContentHtml = null,
   refreshStatus = 'ok',
   refreshError = '',
+  sourceContentHtml = '<p>source</p>',
   extractedContentHtml = '<p>extracted</p>',
 } = {}) {
   db.upsertEntry({
@@ -66,7 +67,7 @@ function insertEntry(db, {
     sourceTitle: title,
     sourceAuthor: '',
     sourcePublishedAt: publishedAt,
-    sourceContentHtml: '<p>source</p>',
+    sourceContentHtml,
     extractedContentHtml,
     translatedTitle: translatedContentHtml ? `translated ${title}` : null,
     translatedContentHtml,
@@ -575,17 +576,27 @@ test('due translation retries and batched recent errors return only eligible row
   assert.equal(db.listRecentEntryErrorsByFeed('enabled', 1)[0].source_url, 'https://example.com/future');
 });
 
-test('listBackfillEntriesByFeed and countBackfillEntriesByFeed target entries without extracted content or in error state', (t) => {
+test('listBackfillEntriesByFeed and countBackfillEntriesByFeed target entries with no content or in error state', (t) => {
   const fixture = createFixture(t);
   const { db } = fixture;
   insertFeed(db, 'economist');
   insertFeed(db, 'other-feed');
 
   insertEntry(db, { feedName: 'economist', guid: 'filled-1', publishedAt: '2026-12-30T00:00:00.000Z' });
+  // Normal RSS-backed entry (extracted_content_html stored as NULL because it matched RSS): not a candidate.
+  insertEntry(db, {
+    feedName: 'economist',
+    guid: 'rss-backed-1',
+    publishedAt: '2026-12-31T01:00:00.000Z',
+    sourceContentHtml: '<p>RSS body</p>',
+    extractedContentHtml: null,
+    refreshStatus: 'ok',
+  });
   insertEntry(db, {
     feedName: 'economist',
     guid: 'empty-1',
     publishedAt: '2026-12-28T00:00:00.000Z',
+    sourceContentHtml: null,
     extractedContentHtml: null,
     refreshStatus: 'error',
   });
@@ -593,8 +604,9 @@ test('listBackfillEntriesByFeed and countBackfillEntriesByFeed target entries wi
     feedName: 'economist',
     guid: 'empty-2',
     publishedAt: '2026-12-29T00:00:00.000Z',
-    extractedContentHtml: '',
-    refreshStatus: 'error',
+    sourceContentHtml: ' \t\n\r ',
+    extractedContentHtml: '   ',
+    refreshStatus: 'ok',
   });
   // Filled but stuck in error state: still a backfill candidate.
   insertEntry(db, {
@@ -605,7 +617,13 @@ test('listBackfillEntriesByFeed and countBackfillEntriesByFeed target entries wi
     refreshStatus: 'error',
   });
   insertEntry(db, { feedName: 'economist', guid: 'filled-2', publishedAt: '2026-12-31T00:00:00.000Z' });
-  insertEntry(db, { feedName: 'other-feed', guid: 'empty-3', publishedAt: '2026-12-27T00:00:00.000Z', extractedContentHtml: null });
+  insertEntry(db, {
+    feedName: 'other-feed',
+    guid: 'empty-3',
+    publishedAt: '2026-12-27T00:00:00.000Z',
+    sourceContentHtml: null,
+    extractedContentHtml: null,
+  });
 
   assert.equal(db.countBackfillEntriesByFeed('economist'), 3);
   assert.equal(db.countBackfillEntriesByFeed('other-feed'), 1);
